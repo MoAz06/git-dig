@@ -1,34 +1,7 @@
 # git-dig
 
-`git log -S` finds the commits that added or removed a string. It is one of the most useful
-things in git, and on a big repository you wait half a minute for it. git-dig answers the same
-question from an index, in a few hundredths of a second.
-
-That is fast enough to search while you type. This is `git dig` without a string on CPython, where
-every key you press starts a new search through 135,000 commits:
-
-![git dig on CPython: the list of commits follows the string as it is typed](doc/live.gif)
-
-With a string it prints the commits and the lines that changed:
-
-```console
-$ git dig -n 2 PyUnicode_AsUTF8AndSize
-727f7165e806  gh-160601: Handle surrogate characters in sampling profiler binary output (#160615)
-  Noah, 2026-11-24 (4 weeks ago)
-  Modules/_remote_debugging/binary_io_writer.c
-  - const char *str_data = PyUnicode_AsUTF8AndSize(string, &str_len);
-
-131a3a66c5f4  gh-160898: Reject null bytes in `socket.getaddrinfo()` host and port (#160899)
-  Seth Larson, 2026-10-29 (8 weeks ago)
-  Modules/socketmodule.c
-  + pptr = PyUnicode_AsUTF8AndSize(pobj, &plen);
-  + pptr = PyUnicode_AsUTF8AndSize(pstr, &plen);
-
-2 of 154 commits, searched 134,984 in 0.02 s
-```
-
-It also tells you who wrote code that is no longer there, which `git blame` cannot do because
-it only knows the lines that are still in the file:
+Who removed this line? `git blame` does not say, because it shows the lines that are still in the
+file. git-dig looks through the whole history:
 
 ```console
 $ git dig --removed -n 1 def getargspec
@@ -41,10 +14,19 @@ d89fb9a5a610  bpo-45320: Remove long-deprecated inspect methods (GH-28618)
 1 of 2 commits, searched 134,984 in 0.05 s
 ```
 
-The first run in a repository builds the index. After that it looks after itself: if there are
-new commits, the next search adds them first.
+You see who removed it, when, and who had added it. Without `--removed` you get every commit that
+added or removed the string.
 
-On the CPython repository (135,000 commits):
+This is CPython, with 135,000 commits. A search takes a few hundredths of a second there, which is
+fast enough to search while you type. `git dig` without a string does that:
+
+![git dig on CPython: the list of commits follows the string as it is typed](doc/live.gif)
+
+Git can find these commits too, with `git log -S`, but it goes through the history again every time.
+git-dig finds [the same commits](#what-it-finds) in an index. The first run in a repository builds
+it. After that it looks after itself: if there are new commits, the next search adds them first.
+
+On CPython:
 
 | | time |
 |---|---|
