@@ -1,6 +1,6 @@
-The git-dig binary in the releases is linked statically, so it contains code from these
-libraries. Their licenses are below. The source code of git-dig itself is under the MIT
-license, see LICENSE.
+The git-dig binary for Linux in the releases is linked statically, so it contains code from
+these libraries. The binaries for macOS only contain libdeflate. The licenses are below. The
+source code of git-dig itself is under the MIT license, see LICENSE.
 
   libdeflate                 MIT
   the GNU C Library (glibc)  LGPL 2.1 or later, https://sourceware.org/glibc/

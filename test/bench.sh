@@ -10,11 +10,14 @@ cd "${1:?usage: test/bench.sh <repository> <string>...}"
 shift
 "$git_dig" --version > /dev/null
 
+# date does not know milliseconds on every Mac
+now() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
+
 # how many seconds a command takes
 seconds() {
-    local start=$(date +%s%N)
+    local start=$(now)
     "$@" > /dev/null 2>&1 || true
-    local ms=$(( ($(date +%s%N) - start) / 1000000 ))
+    local ms=$(($(now) - start))
     printf '%d.%03d\n' $((ms / 1000)) $((ms % 1000))
 }
 

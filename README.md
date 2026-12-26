@@ -51,13 +51,13 @@ curl -fsSL https://raw.githubusercontent.com/MoAz06/git-dig/main/install.sh | sh
 ```
 
 This puts the program, `git-dig`, in `~/.local/bin` and its manual page in
-`~/.local/share/man`. It runs on Linux with an x86-64 CPU, WSL included, and it needs git. Git
-finds the program by its name: `git dig` runs `git-dig`.
+`~/.local/share/man`. It runs on Linux with an x86-64 CPU, WSL included, and on macOS 15 or
+newer, and it needs git. Git finds the program by its name: `git dig` runs `git-dig`.
 
 To build it yourself you need a C++20 compiler and libdeflate:
 
 ```sh
-sudo apt install g++ make libdeflate-dev
+sudo apt install g++ make libdeflate-dev     # on a Mac: brew install libdeflate
 make
 sudo make install
 ```
@@ -144,6 +144,8 @@ A few things are different from git:
 
 - The string has to fit on one line, and a regular expression sees one line at a time. So `\s`
   does not match the end of a line, as it does in git.
+- On a Mac a regular expression cannot use `\w`, `\s` or `\b`. That is the same in git there, but
+  git finds nothing and does not say why. Write `[[:alnum:]_]` or `[[:space:]]`.
 - With paths you get the commits in which the string changed in one of those files.
   `git log -S<string> -- <path>` can give a slightly different list, for two reasons. Git
   leaves out side branches that made no difference to those paths in the end, unless you add
@@ -240,6 +242,10 @@ Measured on a laptop with a Ryzen 9 8940HX (16 cores) under WSL2, with git 2.53.
 up to 16 threads by default. The times are for the whole command, from start to finish, with
 the files already in the file cache. With one thread (`-j 1`) a search in CPython takes 0.03 s.
 
+On a Mac it has only been timed on the test machines of GitHub, a virtual M1 with three cores and
+7 GB of memory. For CPython the first run took 24 s and 34 s there, a search 0.07 s and 0.08 s, and
+`git log -S` 38 s and 47 s.
+
 Very common strings take longer because there is more to print: `the` changes in 49,243 commits
 of CPython, which takes 0.17 s, or 0.05 s with `-n 5`.
 
@@ -306,7 +312,7 @@ git-dig is new. These things are not there yet:
 - Strings that span more than one line.
 - Speed for a regular expression without plain text in it. Alternatives such as `foo|bar` are
   also tried on every line.
-- macOS and Windows. On Windows it works inside WSL.
+- Windows, where it only works inside WSL, and a binary for Linux on ARM.
 - SHA-256 repositories.
 - A smaller appetite for memory during the first run. The Linux kernel has not been tried and
   will probably not fit.
@@ -317,13 +323,14 @@ git-dig is new. These things are not there yet:
 - Cleaning up. Commits that left the history, after a rebase for example, stay in the index
   until you run `git dig --rebuild`.
 
-The tests pass with git 2.34, 2.43, 2.53 and 2.98, and the three repositories above were
-compared with git 2.53 and 2.98, the searches with `-i`, `-E` and `--all` only with 2.53. If
+The tests pass with git 2.34, 2.43, 2.53 and 2.98, and on a Mac with 2.56 and with the 2.39 that
+comes from Apple. The three repositories above were compared with git 2.53 and 2.98, the
+searches with `-i`, `-E` and `--all` only with 2.53. If
 another git prints its log differently, git-dig stops with an error and does not guess. Of the
 partial clones only one without file contents (`--filter=blob:none`) was tried on a real
 repository, redis.
 
-The live search has only been run with fzf 0.67. It asks for 0.25 because, going by fzf's
+The live search has only been run with fzf 0.67 and 0.76. It asks for 0.25 because, going by fzf's
 changelog, that is the version that brought the `--disabled` option it uses.
 
 Lines are told apart by a 64-bit hash. A collision could give a wrong answer. It is very
@@ -332,5 +339,5 @@ is no checksum, so it can still give a wrong answer. `git dig --rebuild` fixes t
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The binary in the releases also contains libdeflate and parts of
-glibc and GCC, whose licenses are in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).
+MIT, see [LICENSE](LICENSE). The binaries in the releases also contain libdeflate, and the one
+for Linux parts of glibc and GCC. Those licenses are in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).

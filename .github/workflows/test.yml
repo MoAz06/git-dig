@@ -1,9 +1,6 @@
 name: test
 
-on:
-  push:
-    branches: [main]
-  pull_request:
+on: [push, pull_request]
 
 permissions:
   contents: read
@@ -11,19 +8,54 @@ permissions:
 jobs:
   test:
     name: ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: normal
+            system: ubuntu-24.04
             flags: -O3
+            release: linux-x86_64
           - name: sanitizers
+            system: ubuntu-24.04
             flags: -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
+          - name: mac
+            system: macos-26
+            flags: -O3
+            release: macos-arm64
+          - name: mac with an Intel CPU
+            system: macos-15-intel
+            flags: -O3
+            release: macos-x86_64
     env:
       CXXFLAGS: ${{ matrix.flags }}
+      MACOSX_DEPLOYMENT_TARGET: "15.0"  # the oldest macOS that the releases are for
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libdeflate-dev
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdeflate-dev
+      # Homebrew no longer has a ready-made libdeflate for Intel, and its one for ARM is for the macOS it was built on.
+      - if: runner.os == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP"
+          git clone -q --depth 1 --branch v1.27 https://github.com/ebiggers/libdeflate source
+          cmake -S source -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/libdeflate" \
+              -DLIBDEFLATE_BUILD_SHARED_LIB=OFF -DLIBDEFLATE_BUILD_GZIP=OFF
+          cmake --build build --target install
+          echo "LIBDEFLATE=$PWD/libdeflate" >> "$GITHUB_ENV"
       - run: make -j4
       - run: make check
+      # What ends up in a release comes from here, so it was tested first.
+      - if: matrix.release
+        run: |
+          make release
+          export GIT_DIG_URL="file://$(echo "$PWD"/git-dig-*.tar.gz)" PREFIX="$RUNNER_TEMP/installed"
+          sh install.sh
+          python3 test/run.py "$PREFIX/bin/git-dig" 50
+      - if: matrix.release
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.release }}
+          path: git-dig-*.tar.gz*

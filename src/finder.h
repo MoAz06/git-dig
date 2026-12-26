@@ -7,12 +7,14 @@
 
 #if defined(__x86_64__)
 #include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 
 // Only the letters of ASCII, like git log -i does for a plain string.
 inline uint8_t lower(uint8_t c) { return c >= 'A' && c <= 'Z' ? c | 32 : c; }
 
-// Substring search. With AVX2 it checks two rare bytes of the pattern at 32 positions at once.
+// Substring search. It checks two rare bytes of the pattern at 32 positions at once with AVX2, at 16 with NEON.
 class Finder {
 public:
     Finder(std::string_view pattern, bool ignore_case) : pattern_(pattern), ignore_case_(ignore_case) {
@@ -37,6 +39,8 @@ public:
         if (size < pattern_.size()) return;
 #if defined(__x86_64__)
         if (avx2_) return each_avx2(text, size, found);
+#elif defined(__aarch64__)
+        return each_neon(text, size, found);
 #endif
         for (size_t at = 0; at <= size - pattern_.size(); at++)
             if (equal(text + at) && !found(at)) return;
@@ -79,10 +83,10 @@ private:
         return c >= 'a' && c <= 'z' ? 1 : 2;
     }
 
-#if defined(__x86_64__)
     // Upper and lower case of a letter differ in one bit. This is that bit if it does not matter here.
     char case_bit(size_t i) const { return ignore_case_ && pattern_[i] >= 'a' && pattern_[i] <= 'z' ? 32 : 0; }
 
+#if defined(__x86_64__)
     template <class Found>
     __attribute__((target("avx2"))) void each_avx2(const uint8_t* text, size_t size, Found found) const {
         size_t last = size - pattern_.size();
@@ -102,6 +106,25 @@ private:
     }
 
     bool avx2_ = false;
+#elif defined(__aarch64__)
+    template <class Found>
+    void each_neon(const uint8_t* text, size_t size, Found found) const {
+        size_t last = size - pattern_.size();
+        const uint8x16_t first_byte = vdupq_n_u8(pattern_[first_]), first_case = vdupq_n_u8(case_bit(first_));
+        const uint8x16_t second_byte = vdupq_n_u8(pattern_[second_]), second_case = vdupq_n_u8(case_bit(second_));
+        for (size_t i = 0; i <= last; i += 16) {
+            uint8x16_t a = vceqq_u8(vorrq_u8(vld1q_u8(text + i + first_), first_case), first_byte);
+            uint8x16_t b = vceqq_u8(vorrq_u8(vld1q_u8(text + i + second_), second_case), second_byte);
+            // NEON has no movemask. This narrows every byte to four bits, of which one is kept.
+            uint8x8_t narrow = vshrn_n_u16(vreinterpretq_u16_u8(vandq_u8(a, b)), 4);
+            uint64_t bits = vget_lane_u64(vreinterpret_u64_u8(narrow), 0) & 0x1111111111111111;
+            for (; bits; bits &= bits - 1) {
+                size_t at = i + __builtin_ctzll(bits) / 4;
+                if (at > last) return;
+                if (equal(text + at) && !found(at)) return;
+            }
+        }
+    }
 #endif
 
     std::string pattern_;

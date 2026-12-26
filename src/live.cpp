@@ -8,6 +8,10 @@
 #include <spawn.h>
 #include <sys/wait.h>
 
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+
 #include "git.h"
 
 extern char** environ;
@@ -16,6 +20,22 @@ namespace {
 
 constexpr size_t kContext = 3;  // lines to show before and after a line with the pattern
 constexpr int kOldestFzf = 25;  // fzf 0.25 has --disabled, which keeps fzf from filtering the list itself
+
+// The file this program was started from.
+std::string own_path() {
+    std::error_code error;
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);  // only says how long the path is
+    std::string path(size, '\0');
+    _NSGetExecutablePath(path.data(), &size);
+    path = std::filesystem::canonical(path.c_str(), error).string();
+#else
+    std::string path = std::filesystem::read_symlink("/proc/self/exe", error).string();
+#endif
+    if (error) die("cannot find out where git-dig itself is");
+    return path;
+}
 
 // For use in a shell command.
 std::string quoted(const std::string& text) {
@@ -106,9 +126,7 @@ void check_fzf() {
 }
 
 int live_search(const SearchOptions& options, bool all, bool shallow) {
-    std::error_code error;
-    std::string git_dig = quoted(std::filesystem::read_symlink("/proc/self/exe", error).string());
-    if (error) die("cannot find out where git-dig itself is");
+    std::string git_dig = quoted(own_path());
 
     // What to look for has to be the same in the list, below it and in the pager.
     std::string matching = std::string(options.ignore_case ? " -i" : "") + (options.regex ? " -E" : "");

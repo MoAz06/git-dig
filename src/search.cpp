@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <fnmatch.h>
+#include <iterator>
 #include <mutex>
 #include <tuple>
 
@@ -47,8 +48,8 @@ private:
             line += std::count(text + counted_to, text + at, '\n');
             counted_to = at;
 
-            auto before = static_cast<const uint8_t*>(memrchr(text, '\n', at));
-            uint64_t line_start = before ? before - text + 1 : 0;
+            auto backwards = std::find(std::reverse_iterator(text + at), std::reverse_iterator(text), '\n');
+            uint64_t line_start = backwards.base() - text;
             uint64_t line_end = static_cast<const uint8_t*>(memchr(text + at, '\n', text_size - at)) - text;
             done_to = line_end;
 

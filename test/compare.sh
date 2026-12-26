@@ -10,7 +10,7 @@ mkdir -p "$expected"
 "$git_dig" -C "$repo" --update $options || exit 2
 
 check() {
-    file=$expected/$(printf %s "$options$1" | md5sum | cut -c1-12)
+    file=$expected/$(printf %s "$options$1" | git hash-object --stdin | cut -c1-12)
     if [ ! -f "$file.ok" ]; then
         git -C "$repo" log $git_options -S"$1" --format=%H > "$file" && touch "$file.ok"
     fi

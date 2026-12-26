@@ -4,6 +4,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <mutex>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -12,8 +13,17 @@ extern char** environ;
 
 namespace {
 
+// A pipe that the programs we start do not inherit.
+void open_pipe(int (&ends)[2]) {
+    if (pipe(ends) != 0) die("cannot create a pipe");
+    for (int end : ends) fcntl(end, F_SETFD, FD_CLOEXEC);
+}
+
 void write_all(int fd, const std::string& data) {
     // Git may stop before it has read everything. That should not kill us with SIGPIPE.
+#if defined(F_SETNOSIGPIPE)
+    fcntl(fd, F_SETNOSIGPIPE, 1);  // macOS sends the signal to the process, not to this thread
+#endif
     sigset_t pipe_signal;
     sigemptyset(&pipe_signal);
     sigaddset(&pipe_signal, SIGPIPE);
@@ -53,8 +63,13 @@ std::vector<Sha> read_commits(FILE* in) {
 }  // namespace
 
 Git::Git(const std::vector<std::string>& arguments, std::string input, int flags) {
+    // One at a time. Otherwise a git that another thread starts can inherit a pipe that is not marked yet,
+    // and as long as that one runs, this one never sees the end of its input.
+    static std::mutex starting;
+    std::unique_lock lock(starting);
     int to_git[2], from_git[2];
-    if (pipe2(to_git, O_CLOEXEC) != 0 || pipe2(from_git, O_CLOEXEC) != 0) die("cannot create a pipe");
+    open_pipe(to_git);
+    open_pipe(from_git);
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -75,6 +90,7 @@ Git::Git(const std::vector<std::string>& arguments, std::string input, int flags
 
     if (posix_spawnp(&pid_, "git", &actions, nullptr, argv.data(), variables.data()) != 0)
         die("cannot run git, is it installed?");
+    lock.unlock();
     posix_spawn_file_actions_destroy(&actions);
 
     close(to_git[0]);

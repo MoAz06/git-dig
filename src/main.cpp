@@ -15,7 +15,7 @@
 
 namespace {
 
-constexpr char kVersion[] = "0.2.0";
+constexpr char kVersion[] = "0.3.0";
 
 constexpr char kUsage[] =
     "usage: git dig [options] <string> [-- <path>...]\n"
@@ -173,6 +173,17 @@ Options parse_arguments(int argc, char** argv) {
     return options;
 }
 
+#if defined(__APPLE__)
+// Does this regex use \w, \b, \< or another escape that GNU has added? On a Mac those match nothing.
+bool has_gnu_escapes(std::string_view regex) {
+    for (size_t at = 0; at + 1 < regex.size(); at++) {
+        if (regex[at] != '\\') continue;
+        if (std::string_view("wWsSbB<>").find(regex[++at]) != std::string_view::npos) return true;
+    }
+    return false;
+}
+#endif
+
 // Turns a path as typed into one from the top of the repository.
 std::string path_in_repository(const std::string& prefix, const std::string& typed) {
     if (typed.starts_with('/')) die("give paths relative to the current directory: " + typed);
@@ -209,6 +220,10 @@ int main(int argc, char** argv) try {
     std::optional<Pattern> pattern;
     if (options.has_pattern && !options.live)
         pattern.emplace(options.search.pattern, options.search.regex, options.search.ignore_case);
+#if defined(__APPLE__)
+    if (options.search.regex && has_gnu_escapes(options.search.pattern))
+        note("\\w, \\s and \\b do not work in git on a Mac, so not here either. Use [[:alnum:]_] or [[:space:]]");
+#endif
     if (!options.show.empty()) return show_commit(options.show, *pattern, options.search);
 
     Repository repo = find_repository(options.all);

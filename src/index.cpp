@@ -9,6 +9,10 @@
 #include <unistd.h>
 #include <unordered_set>
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
+
 #include "build.h"
 #include "commit_table.h"
 
@@ -66,10 +70,17 @@ uint64_t free_memory() {
     // The tests pretend that there is less.
     if (const char* pretended = getenv("GIT_DIG_TEST_FREE_MEMORY")) return strtoull(pretended, nullptr, 10);
 
+#if defined(__APPLE__)
+    vm_statistics64 pages;
+    mach_msg_type_number_t size = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, host_info64_t(&pages), &size) != KERN_SUCCESS) return 0;
+    return (uint64_t(pages.free_count) + pages.inactive_count) * vm_kernel_page_size;
+#else
     std::string info;
     if (!read_file("/proc/meminfo", info)) return 0;
     size_t line = info.find("MemAvailable:");
     return line == info.npos ? 0 : strtoull(info.c_str() + line + strlen("MemAvailable:"), nullptr, 10) * 1024;
+#endif
 }
 
 std::string gigabytes(uint64_t bytes) {

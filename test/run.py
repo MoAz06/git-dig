@@ -677,9 +677,9 @@ def shows_a_commit(repo):
     return full
 
 
-def live_search(repo, commit):
-    """Checks the commands that the live search hands to fzf, with a stand-in for fzf itself."""
-    tools = work + "/it's a tool box"  # the commands go through a shell, so make the path hard
+def make_tool_box():
+    """A folder with git-dig and a stand-in for fzf. The commands of the live search go through a shell, so its name is hard."""
+    tools = work + "/it's a tool box"
     os.mkdir(tools)
     shutil.copy(GIT_DIG, tools + "/git-dig")
     with open(tools + "/fzf", "w") as f:
@@ -687,6 +687,11 @@ def live_search(repo, commit):
                 '[ "$1" = --version ] && { echo "${FZF_VERSION-0.67.0 (test)}"; exit; }\n'
                 'printf "%s\\n" "$@" "$FZF_DEFAULT_COMMAND" "$SHELL" > "$SEEN"\nexit ${FZF_SAYS:-0}\n')
     os.chmod(tools + "/fzf", 0o755)
+    return tools
+
+
+def live_search(repo, commit):
+    """Checks the commands that the live search hands to fzf."""
     seen = work + "/fzf-arguments"
     env = dict(ENV, PATH=tools + os.pathsep + ENV["PATH"], SEEN=seen, SHELL="/bin/another-shell")
 
@@ -804,6 +809,8 @@ def mistakes(repo):
     expect("a regex that is not valid", dig(repo, "-E", "a(b"), 2, b"this regex is not valid: ")
     expect("a regex that matches nothing at all", dig(repo, "-E", "(needle)*"), 2, b"matches everywhere")
     expect("the same text as a string", dig(repo, "(needle)*"), 1)
+    if sys.platform == "darwin":
+        expect("a GNU escape in a regex", dig(repo, "-E", "a\\\\.\\w+needle"), 1, b"do not work in git on a Mac")
     expect("help", dig(repo, "--help"), 0, b"usage:")
     expect("version", dig(repo, "--version"), 0, b"git-dig 0.")
 
@@ -961,6 +968,10 @@ def letters_repository():
     letters(work + "/letters")
     ok("letters with and without accents match the way they do in git")
 
+
+# Before the threads start: a process that one of them starts can hold on to a file that is still
+# being written, and Linux does not run a program like that.
+tools = make_tool_box()
 
 # These do not need each other, so they run side by side.
 with ThreadPoolExecutor() as pool:
