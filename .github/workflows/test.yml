@@ -1,0 +1,29 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: normal
+            flags: -O3
+          - name: sanitizers
+            flags: -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
+    env:
+      CXXFLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libdeflate-dev
+      - run: make -j4
+      - run: make check

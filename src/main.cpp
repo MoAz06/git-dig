@@ -1,0 +1,227 @@
+#include <algorithm>
+#include <cerrno>
+#include <clocale>
+#include <cstdlib>
+#include <cstring>
+#include <optional>
+#include <thread>
+#include <unistd.h>
+
+#include "git.h"
+#include "index.h"
+#include "live.h"
+#include "pattern.h"
+#include "search.h"
+
+namespace {
+
+constexpr char kVersion[] = "0.2.0";
+
+constexpr char kUsage[] =
+    "usage: git dig [options] <string> [-- <path>...]\n"
+    "       git dig --live [<string>] [-- <path>...]\n"
+    "\n"
+    "Shows the commits that added or removed <string>, like git log -S<string>.\n"
+    "The answer comes from an index that is built on the first run and brought\n"
+    "up to date by itself after new commits.\n"
+    "\n"
+    "what to look for\n"
+    "  -i, --ignore-case\n"
+    "  -E, --regex    <string> is an extended regular expression, as in grep -E\n"
+    "  -e <string>    the string to look for, if it starts with a dash\n"
+    "  --all          search all branches and tags, not only the current branch\n"
+    "  --removed      only commits that removed it, and who had added those lines\n"
+    "  --added        only commits that added it\n"
+    "\n"
+    "what to show\n"
+    "  --live         search while you type, needs fzf\n"
+    "  -n <count>     show at most this many commits\n"
+    "  --reverse      oldest first, so --reverse -n 1 shows where the string first appeared\n"
+    "  --oneline      one line per commit, without the matching lines\n"
+    "  --hashes       print only the commit hashes\n"
+    "  --json         one JSON object per commit, for scripts and editors\n"
+    "  --show <hash>  show where this commit added or removed <string>\n"
+    "  --color        colors, also when the output is not a terminal\n"
+    "  --no-color\n"
+    "  --quiet        no progress and no notes, only results and errors\n"
+    "\n"
+    "the index\n"
+    "  --update       bring the index up to date without searching\n"
+    "  --rebuild      throw the index away and build it again\n"
+    "  --force        build the index even if it looks too big for the memory that is free\n"
+    "\n"
+    "other\n"
+    "  -C <dir>       run as if started in this directory\n"
+    "  -j <threads>   number of threads to use\n"
+    "  -h, --help\n"
+    "  --version\n";
+
+struct Options {
+    SearchOptions search;
+    std::string directory;
+    std::string show;  // the commit for --show
+    bool all = false;
+    bool has_pattern = false;
+    bool live = false;
+    bool update = false;
+    bool rebuild = false;
+    bool force = false;
+};
+
+long parse_number(const std::string& text, long lowest, long highest, const char* option) {
+    char* end;
+    errno = 0;
+    long value = strtol(text.c_str(), &end, 10);
+    if (text.empty() || *end || errno || value < lowest || value > highest)
+        die("'" + text + "' is not a valid value for " + option);
+    return value;
+}
+
+bool color_by_default() {
+    const char* no_color = getenv("NO_COLOR");  // see no-color.org
+    if (no_color && *no_color) return false;
+    return isatty(STDOUT_FILENO);
+}
+
+Options parse_arguments(int argc, char** argv) {
+    Options options;
+    options.search.color = color_by_default();
+    options.search.threads = std::clamp<long>(std::thread::hardware_concurrency(), 1, 16);
+
+    int i = 1;
+    auto value = [&]() -> std::string {
+        if (i + 1 >= argc) die(std::string(argv[i]) + " needs a value");
+        return argv[++i];
+    };
+    auto set_pattern = [&](const std::string& pattern) {
+        if (options.has_pattern) die("more than one search string, put paths after --");
+        options.search.pattern = pattern;
+        options.has_pattern = true;
+    };
+
+    for (; i < argc; i++) {
+        std::string argument = argv[i];
+        if (argument == "--") {
+            options.search.paths.assign(argv + i + 1, argv + argc);
+            break;
+        } else if (argument == "-n") {
+            options.search.max_count = parse_number(value(), 0, 1000000000, "-n");
+        } else if (argument == "-j") {
+            options.search.threads = parse_number(value(), 1, 256, "-j");
+        } else if (argument == "-e") {
+            set_pattern(value());
+        } else if (argument == "-C") {
+            options.directory = value();
+        } else if (argument == "-i" || argument == "--ignore-case") {
+            options.search.ignore_case = true;
+        } else if (argument == "-E" || argument == "--regex") {
+            options.search.regex = true;
+        } else if (argument == "-iE" || argument == "-Ei") {
+            options.search.ignore_case = options.search.regex = true;
+        } else if (argument == "--all") {
+            options.all = true;
+        } else if (argument == "--added") {
+            options.search.only = SearchOptions::kAdded;
+        } else if (argument == "--removed") {
+            options.search.only = SearchOptions::kRemoved;
+        } else if (argument == "--reverse") {
+            options.search.reverse = true;
+        } else if (argument == "--hashes") {
+            options.search.format = SearchOptions::kHashes;
+        } else if (argument == "--oneline") {
+            options.search.format = SearchOptions::kOneline;
+        } else if (argument == "--json") {
+            options.search.format = SearchOptions::kJson;
+        } else if (argument == "--live") {
+            options.live = true;
+        } else if (argument == "--show") {
+            options.show = value();
+            if (options.show.empty()) die("--show needs a commit");
+        } else if (argument == "--color") {
+            options.search.color = true;
+        } else if (argument == "--no-color") {
+            options.search.color = false;
+        } else if (argument == "--update") {
+            options.update = true;
+        } else if (argument == "--rebuild") {
+            options.rebuild = true;
+        } else if (argument == "--force") {
+            options.force = true;
+        } else if (argument == "--quiet") {
+            quiet = true;
+        } else if (argument == "--help" || argument == "-h") {
+            fputs(kUsage, stdout);
+            exit(0);
+        } else if (argument == "--version") {
+            printf("git-dig %s\n", kVersion);
+            exit(0);
+        } else if (argument.size() > 1 && argument[0] == '-') {
+            die("unknown option " + argument + ", see git dig -h");
+        } else {
+            set_pattern(argument);
+        }
+    }
+
+    if (!options.show.empty() && !options.has_pattern) die("--show needs a search string as well");
+    if (!options.has_pattern && !options.update && !options.rebuild && !options.live) {
+        fputs(kUsage, stderr);
+        exit(2);
+    }
+    if (options.has_pattern && options.search.pattern.empty()) die("the search string is empty");
+    // The index knows lines, so it cannot say anything about a string that spans two of them.
+    if (options.search.pattern.find('\n') != std::string::npos) die("the search string cannot contain a newline");
+    return options;
+}
+
+// Turns a path as typed into one from the top of the repository.
+std::string path_in_repository(const std::string& prefix, const std::string& typed) {
+    if (typed.starts_with('/')) die("give paths relative to the current directory: " + typed);
+
+    std::vector<std::string> parts;
+    std::string path = prefix + typed + '/';
+    for (size_t start = 0, slash; (slash = path.find('/', start)) != std::string::npos; start = slash + 1) {
+        std::string part = path.substr(start, slash - start);
+        if (part.empty() || part == ".") continue;
+        if (part != "..") {
+            parts.push_back(part);
+        } else if (parts.empty()) {
+            die("this path is outside the repository: " + typed);
+        } else {
+            parts.pop_back();
+        }
+    }
+
+    std::string result;
+    for (const std::string& part : parts) result += (result.empty() ? "" : "/") + part;
+    return result;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) try {
+    Options options = parse_arguments(argc, argv);
+    if (!options.directory.empty() && chdir(options.directory.c_str()) != 0) die("cannot go to " + options.directory);
+
+    // The locale tells the regex functions which bytes make up a letter, as it does for git.
+    if (options.search.regex || options.search.ignore_case) setlocale(LC_CTYPE, "");
+    // A mistake in a regex has to come out now, not after an index was built for nothing. In the
+    // live search it may be half finished.
+    std::optional<Pattern> pattern;
+    if (options.has_pattern && !options.live)
+        pattern.emplace(options.search.pattern, options.search.regex, options.search.ignore_case);
+    if (!options.show.empty()) return show_commit(options.show, *pattern, options.search);
+
+    Repository repo = find_repository(options.all);
+    const SearchOptions as_typed = options.search;
+    for (std::string& path : options.search.paths) path = path_in_repository(repo.prefix, path);
+
+    if (options.live) check_fzf();  // for the same reason
+    Index index(repo, options.all);
+    index.refresh(options.search.threads, options.rebuild, options.force);
+    if (options.live) return live_search(as_typed, options.all, !index.shallow_commits().empty());
+    return pattern ? search(index, *pattern, options.search) : 0;
+} catch (const std::bad_alloc&) {
+    die("out of memory");
+} catch (const std::exception& e) {
+    die(e.what());
+}

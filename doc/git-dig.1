@@ -1,0 +1,160 @@
+.TH GIT-DIG 1 "" git-dig
+.SH NAME
+git-dig \- find the commits that added or removed a string
+.SH SYNOPSIS
+.nf
+\fBgit dig\fR [\fIoptions\fR] \fIstring\fR [\fB\-\-\fR \fIpath\fR...]
+\fBgit dig \-\-live\fR [\fIstring\fR] [\fB\-\-\fR \fIpath\fR...]
+.fi
+.SH DESCRIPTION
+Shows the commits that added or removed
+.IR string ,
+newest first, with the lines that changed. These are the commits that
+.BI "git log \-S" string
+finds for the commit you have checked out: a commit is a result when the number of times the
+string occurs changes in one of its files. Merge commits are skipped.
+.PP
+The answer comes from an index that is built on the first run. After that every search first
+adds the commits that are new.
+.PP
+With paths you get the commits in which the string changed in one of those files. A path is a
+file, a folder or a pattern such as \(aq*.h\(aq, seen from the current directory.
+.PP
+The string has to fit on one line.
+.SH WHAT TO LOOK FOR
+.TP
+.BR \-i ", " \-\-ignore\-case
+Upper and lower case are the same, like
+.BR "git log \-i \-S" .
+.TP
+.BR \-E ", " \-\-regex
+The string is an extended regular expression, as in
+.BR "grep \-E" .
+It gives the commits of
+.BR "git log \-\-pickaxe\-regex \-S" ,
+but it sees one line at a time, so \es does not match the end of a line.
+.TP
+.BI \-e " string"
+The string to look for, if it starts with a dash.
+.TP
+.B \-\-all
+Search all branches, tags and other refs, like
+.BR "git log \-\-all" ,
+and not only the current branch.
+.TP
+.B \-\-removed
+Only commits after which the string occurs less often than before. Under the lines they removed it
+says which commit had added them, also if the file had another name at the time. If a line was in the
+file more than once, that is the last commit that added one. The README lists the cases in which
+.B git blame
+names another commit. A commit that only moves the string to another file is not a result.
+.TP
+.B \-\-added
+Only commits after which the string occurs more often than before.
+.SH WHAT TO SHOW
+.TP
+.B \-\-live
+Search while you type. The list follows what you type, below it you see where the selected
+commit added or removed the string, and enter opens that commit in a pager. Needs
+.BR fzf (1),
+0.25 or newer.
+.TP
+.BI \-n " count"
+Show at most this many commits.
+.TP
+.B \-\-reverse
+Oldest first, so
+.B \-\-reverse \-n 1
+shows where the string first appeared.
+.TP
+.B \-\-oneline
+One line per commit, without the matching lines.
+.TP
+.B \-\-hashes
+Print only the commit hashes.
+.TP
+.B \-\-json
+Print one JSON object per commit, each on a line of its own. See
+.B JSON
+below.
+.TP
+.BI \-\-show " hash"
+Show where this commit added or removed the string: the lines around it in the diff.
+.TP
+.BR \-\-color ", " \-\-no\-color
+Colors, also when the output is not a terminal, or no colors at all.
+.TP
+.B \-\-quiet
+No progress and no notes, only results and errors.
+.SH THE INDEX
+.TP
+.B \-\-update
+Bring the index up to date without searching.
+.TP
+.B \-\-rebuild
+Throw the index away and build it again.
+.TP
+.B \-\-force
+Build the index even if it looks too big for the memory that is free.
+.SH OTHER OPTIONS
+.TP
+.BI \-C " dir"
+Run as if started in this directory.
+.TP
+.BI \-j " threads"
+The number of threads to use. Without it there is one per processor, 16 at most.
+.TP
+.BR \-h ", " \-\-help
+Print the options.
+.B git dig \-\-help
+is answered by git itself, with this page.
+.TP
+.B \-\-version
+Print the version.
+.SH JSON
+Every commit has the fields
+.IR commit ", " date ", " author ", " subject ,
+.I change
+(how many more matches there are after it, negative if there are fewer),
+.I lines
+and
+.I more_lines
+(how many matching lines were left out, because it lists six at most).
+.PP
+Every line has
+.I type
+(added or removed),
+.I path
+and
+.IR text .
+If the commit renamed the file there is an
+.IR old_path .
+Of a long line only a part is given, and then
+.I cut
+is true. With
+.B \-\-removed
+a removed line also has
+.IR added_by ,
+with the
+.IR commit ", " date ", " author " and " subject
+of the commit that had added it. It is left out if no such commit is found, for example because it
+was a merge.
+.SH EXIT STATUS
+0 if there are commits, 1 if there are none and 2 if something went wrong.
+.SH FILES
+.TP
+.I .git/dig
+The index. You can delete it at any time.
+.SH EXAMPLES
+.nf
+git dig \(aqparse_config(\(aq
+git dig \-\-reverse \-n 1 \(aqparse_config(\(aq
+git dig \(aqparse_config(\(aq \-\- src \(aq*.h\(aq
+git dig \-\-removed \-n 1 \(aqparse_config(\(aq
+git dig \-iE \-\-all \(aqparse_?config\e(\(aq
+git dig \-\-hashes \-n 3 \(aqparse_config(\(aq | xargs \-r git show
+git dig \-\-live
+.fi
+.SH SEE ALSO
+.BR git\-log (1),
+.BR fzf (1)
