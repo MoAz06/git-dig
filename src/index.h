@@ -18,8 +18,9 @@ public:
     Index(const Repository& repo, bool all);
 
     // Makes the index match the repository, by building or updating it if needed. Before a lot of
-    // work it checks that there is memory for it, unless `force` is set.
-    void refresh(int threads, bool rebuild, bool force);
+    // work it checks that there is memory for it, unless `force` is set. Returns whether it was so
+    // much work that it has told the user about it.
+    bool refresh(int threads, bool rebuild, bool force);
 
     // The commits at which a shallow clone cuts its history off, sorted. None in a full clone.
     const std::vector<Sha>& shallow_commits() const { return shallow_commits_; }
@@ -28,6 +29,7 @@ public:
     const Segment& segment(size_t number) const { return entries_[number].segment; }
 
     size_t commit_count() const;  // of all segments together
+    size_t history_size() const;  // only the commits of the history that is searched
 
     // The place of a commit in the output of git log, kNotInHistory if this history does not have it.
     uint32_t position(size_t segment, uint32_t commit) const { return history().positions[segment][commit]; }
@@ -61,6 +63,7 @@ private:
 
     const Repository& repo_;
     bool all_;
+    bool mentioned_ = false;  // that commits were being indexed
     std::string directory_;
     uint64_t shallow_now_ = 0;  // fingerprint of the shallow file, 0 if there is none
     std::vector<Sha> shallow_commits_;

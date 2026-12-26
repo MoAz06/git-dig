@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -35,6 +36,21 @@ std::string own_path() {
 #endif
     if (error) die("cannot find out where git-dig itself is");
     return path;
+}
+
+// Says that there is no fzf, and how to get it on this system.
+std::string no_fzf() {
+    std::string advice = "see https://github.com/junegunn/fzf";
+#if defined(__APPLE__)
+    advice = "install it with: brew install fzf";
+#else
+    constexpr const char* kInstallers[][2] = {{"/usr/bin/apt", "sudo apt install fzf"},
+                                              {"/usr/bin/dnf", "sudo dnf install fzf"},
+                                              {"/usr/bin/pacman", "sudo pacman -S fzf"}};
+    for (const auto& [program, command] : kInstallers)
+        if (access(program, X_OK) == 0) advice = std::string("install it with: ") + command;
+#endif
+    return "the live search needs fzf, " + advice;
 }
 
 // For use in a shell command.
@@ -109,20 +125,19 @@ void print_line(std::string_view text, const Pattern* marked = nullptr) {
 
 }  // namespace
 
-void check_fzf() {
+std::string problem_with_fzf() {
     char version[64] = "";
     FILE* fzf = popen("fzf --version 2> /dev/null", "r");
     if (!fzf || !fgets(version, sizeof version, fzf)) version[0] = '\0';
     int status = fzf ? pclose(fzf) : -1;
     // 127 is what the shell says when it cannot find a command.
-    if (!fzf || !WIFEXITED(status) || WEXITSTATUS(status) == 127)
-        die("the live search needs fzf, see https://github.com/junegunn/fzf");
+    if (!fzf || !WIFEXITED(status) || WEXITSTATUS(status) == 127) return no_fzf();
 
     // It prints something like "0.67.0 (debian)". If it ever prints something else, just try.
     int major = 0, minor = 0;
-    if (sscanf(version, "%d.%d", &major, &minor) != 2 || major > 0 || minor >= kOldestFzf) return;
+    if (sscanf(version, "%d.%d", &major, &minor) != 2 || major > 0 || minor >= kOldestFzf) return "";
     version[strcspn(version, " \n")] = '\0';
-    die("the live search needs fzf 0." + std::to_string(kOldestFzf) + " or newer, this is fzf " + version);
+    return "the live search needs fzf 0." + std::to_string(kOldestFzf) + " or newer, this is fzf " + version;
 }
 
 int live_search(const SearchOptions& options, bool all, bool shallow) {
@@ -172,7 +187,7 @@ int live_search(const SearchOptions& options, bool all, bool shallow) {
     int status = 0;
     while (started && waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     int code = !started ? 127 : WIFEXITED(status) ? WEXITSTATUS(status) : 2;
-    if (code == 127) die("the live search needs fzf, see https://github.com/junegunn/fzf");
+    if (code == 127) die(no_fzf());
     // fzf says 1 when nothing was chosen and 130 when you leave with esc. Neither is a failure here.
     return code == 1 || code == 130 ? 0 : code;
 }

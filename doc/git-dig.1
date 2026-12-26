@@ -4,7 +4,7 @@ git-dig \- find the commits that added or removed a string
 .SH SYNOPSIS
 .nf
 \fBgit dig\fR [\fIoptions\fR] \fIstring\fR [\fB\-\-\fR \fIpath\fR...]
-\fBgit dig \-\-live\fR [\fIstring\fR] [\fB\-\-\fR \fIpath\fR...]
+\fBgit dig\fR [\fB\-\-live\fR] [\fIstring\fR] [\fB\-\-\fR \fIpath\fR...]
 .fi
 .SH DESCRIPTION
 Shows the commits that added or removed
@@ -20,7 +20,16 @@ adds the commits that are new.
 With paths you get the commits in which the string changed in one of those files. A path is a
 file, a folder or a pattern such as \(aq*.h\(aq, seen from the current directory.
 .PP
-The string has to fit on one line.
+The string has to fit on one line. Several words are one string with a space between them. Characters
+that mean something to the shell, such as ( * and $, need quotes.
+.PP
+Without a string it starts the live search, see
+.B \-\-live
+below.
+.PP
+On a terminal the last line tells how many commits there are, how many were searched and how long
+that took, and what does not fit on the screen goes to the pager that git uses. In a pipe or a file
+every commit takes one line, and every line below it starts with + or \- and the path.
 .SH WHAT TO LOOK FOR
 .TP
 .BR \-i ", " \-\-ignore\-case
@@ -57,15 +66,19 @@ Only commits after which the string occurs more often than before.
 Search while you type. The list follows what you type, below it you see where the selected
 commit added or removed the string, and enter opens that commit in a pager. Needs
 .BR fzf (1),
-0.25 or newer.
+0.25 or newer. On a terminal
+.B git dig
+without a string does the same.
 .TP
 .BI \-n " count"
 Show at most this many commits.
 .TP
+.B \-\-first
+Only the oldest commit, where the string first appeared. The same as
+.BR "\-\-reverse \-n 1" .
+.TP
 .B \-\-reverse
-Oldest first, so
-.B \-\-reverse \-n 1
-shows where the string first appeared.
+Oldest first.
 .TP
 .B \-\-oneline
 One line per commit, without the matching lines.
@@ -85,7 +98,7 @@ Show where this commit added or removed the string: the lines around it in the d
 Colors, also when the output is not a terminal, or no colors at all.
 .TP
 .B \-\-quiet
-No progress and no notes, only results and errors.
+No progress, no notes and no summary, only results and errors.
 .SH THE INDEX
 .TP
 .B \-\-update
@@ -147,13 +160,14 @@ was a merge.
 The index. You can delete it at any time.
 .SH EXAMPLES
 .nf
+git dig
+git dig def parse_config
 git dig \(aqparse_config(\(aq
-git dig \-\-reverse \-n 1 \(aqparse_config(\(aq
+git dig \-\-first \(aqparse_config(\(aq
 git dig \(aqparse_config(\(aq \-\- src \(aq*.h\(aq
 git dig \-\-removed \-n 1 \(aqparse_config(\(aq
 git dig \-iE \-\-all \(aqparse_?config\e(\(aq
 git dig \-\-hashes \-n 3 \(aqparse_config(\(aq | xargs \-r git show
-git dig \-\-live
 .fi
 .SH SEE ALSO
 .BR git\-log (1),

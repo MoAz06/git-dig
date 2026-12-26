@@ -117,8 +117,8 @@ Index::Index(const Repository& repo, bool all) : repo_(repo), all_(all), directo
     std::sort(shallow_commits_.begin(), shallow_commits_.end());
 }
 
-void Index::refresh(int threads, bool rebuild, bool force) {
-    if (!rebuild && load() && is_current()) return;
+bool Index::refresh(int threads, bool rebuild, bool force) {
+    if (!rebuild && load() && is_current()) return false;
 
     std::error_code error;
     std::filesystem::create_directories(directory_, error);
@@ -131,11 +131,12 @@ void Index::refresh(int threads, bool rebuild, bool force) {
     } else {
         // Load again: another process may have done the work while we waited for the lock.
         bool usable = load();
-        if (usable && is_current()) return;
+        if (usable && is_current()) return false;
         // If the shallow file changed, history is cut off at other commits and old results are wrong.
         if (!usable || shallow_ != shallow_now_) forget();
     }
     update(threads, force);
+    return mentioned_;
 }
 
 bool Index::load() {
@@ -232,6 +233,13 @@ size_t Index::commit_count() const {
     return count;
 }
 
+size_t Index::history_size() const {
+    size_t count = 0;
+    for (const std::vector<uint32_t>& positions : history().positions)
+        count += positions.size() - std::count(positions.begin(), positions.end(), kNotInHistory);
+    return count;
+}
+
 void Index::update(int threads, bool force) {
     add_new_commits(threads, force);
     if (!order_commits()) {
@@ -277,6 +285,7 @@ void Index::add_new_commits(int threads, bool force) {
     double start = seconds_now();
     bool mention = many && !quiet;
     if (mention) fprintf(stderr, "git-dig: indexing %zu commits\n", commits.size());
+    mentioned_ |= mention;
 
     for (History& history : histories_) history.positions.clear();  // the segments change
     Entry entry{next_id_++, {}};

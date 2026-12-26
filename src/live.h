@@ -5,8 +5,8 @@
 #include "pattern.h"
 #include "search.h"
 
-// Stops with a message if fzf is not there or too old for the live search.
-void check_fzf();
+// What keeps fzf from doing the live search: it is not there or too old. Empty if it can.
+std::string problem_with_fzf();
 
 // Search while you type. Runs fzf and starts a new search at every keystroke, which only
 // works because a search takes a few hundredths of a second. The options are as the user typed

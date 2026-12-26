@@ -19,6 +19,8 @@ struct SearchOptions {
     long max_count = -1;  // -1 means all commits
     bool reverse = false;
     bool color = false;
+    bool terminal = false;  // somebody is reading along, so make it easy to read and say how long it took
+    double started = 0;     // when that somebody started to wait
     int threads = 1;
 };
 

@@ -2,16 +2,21 @@
 
 usage: test/run.py <git-dig> [damaged files per kind]
 """
+import datetime
+import fcntl
 import fnmatch
 import json
 import os
+import pty
 import queue
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 from concurrent.futures import ThreadPoolExecutor
 
 GIT_DIG = os.path.abspath(sys.argv[1])
@@ -43,6 +48,25 @@ def git(repo, *args, stdin=None, **env):
 
 def dig(repo, *args, **env):
     return subprocess.run([GIT_DIG, "-C", repo, *args], env=dict(ENV, **env), capture_output=True)
+
+
+def on_terminal(repo, *args, rows=1000, **env):
+    """Runs git-dig on a terminal with this many lines. Gives its exit status and what appeared there."""
+    terminal, end = pty.openpty()
+    fcntl.ioctl(end, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 100, 0, 0))
+    run = subprocess.Popen([GIT_DIG, "-C", repo, *args], env=dict(ENV, **env), stdin=end, stdout=end, stderr=end, start_new_session=True)
+    os.close(end)
+    seen = b""
+    while True:
+        try:
+            part = os.read(terminal, 65536)
+        except OSError:  # Linux says it like this when the other end is closed
+            break
+        if not part:
+            break
+        seen += part
+    os.close(terminal)
+    return run.wait(), seen.decode(errors="replace").replace("\r\n", "\n")
 
 
 def fail(message):
@@ -568,6 +592,92 @@ def readable_output(repo):
         fail(f"output with --oneline:\n{got}\ninstead of:\n{headers}")
 
 
+def easy_to_read(repo):
+    """On a terminal there is room between the commits, and the last line tells how long it took."""
+    def check(arguments, wanted, status=0, **env):
+        code, seen = on_terminal(repo, *arguments, **env)
+        seen = re.sub(r" \(\d+ years ago\)", " (AGE)", re.sub(r"in \d+\.\d+ s\n", "in TIME\n", seen))
+        if (code, seen) != (status, wanted):
+            fail(f"on a terminal {arguments} exits with {code} and prints:\n{seen}\ninstead of:\n{wanted}")
+
+    first, second, third = (git(repo, "rev-parse", "--short=12", rev).decode().strip() for rev in ("HEAD~2", "HEAD~1", "HEAD"))
+    newest = f"{third}  move a line and add one\n  Ada Lovelace, 2024-03-01 (AGE)\n  many.txt\n  + hello again\n"
+    middle = (f"{second}  move the greeting\n  Grace Hopper, 2024-03-02 (AGE)\n  ctl.txt\n  + hello?[2J\n"
+              f"  hello.txt\n  - say hello world\n  src/long.txt\n  + ...{'x' * 59} hello {'y' * 134}...\n")
+    oldest = (f"{first}  add greetings\n  Ada Lovelace, 2024-03-01 (AGE)\n  hello.txt\n  + say hello world\n  many.txt\n"
+              + "".join(f"  + hello {i}\n" for i in range(5)) + "  ... 5 more lines\n")
+    everything = newest + "\n" + middle + "\n" + oldest
+    check(["--no-color", "hello"], everything + "\n3 commits, searched 3 in TIME\n")
+    check(["--no-color", "--first", "hello"], oldest + "\n1 of 3 commits, searched 3 in TIME\n")
+    check(["--no-color", "say", "hello", "world"],
+          f"{second}  move the greeting\n  Grace Hopper, 2024-03-02 (AGE)\n  hello.txt\n  - say hello world\n\n"
+          f"{first}  add greetings\n  Ada Lovelace, 2024-03-01 (AGE)\n  hello.txt\n  + say hello world\n\n2 commits, searched 3 in TIME\n")
+    check(["--no-color", "--quiet", "-n", "1", "hello"], newest)
+    for option in "--hashes", "--json":
+        check([option, "hello"], dig(repo, option, "hello").stdout.decode(), rows=2, GIT_PAGER="sed 's/^/paged /'")
+    check(["-n", "0", "hello"], "", 1)
+    check(["--no-color", "--oneline", "-n", "1", "hello"],
+          dig(repo, "--oneline", "-n", "1", "hello").stdout.decode() + "\n1 of 3 commits, searched 3 in TIME\n")
+    colored = on_terminal(repo, "hello")[1]
+    if re.sub(r"\033\[\d*m", "", colored).splitlines()[:3] != on_terminal(repo, "--no-color", "hello")[1].splitlines()[:3] or \
+            f"\033[33m{third}\033[m" not in colored or "\033[1mhello\033[22m" not in colored:
+        fail(f"on a terminal the colors are:\n{colored}")
+
+    # What does not fit goes to the pager of git, and the last line stays on the screen.
+    paged = "".join(f"paged {line}\n" for line in everything.splitlines())
+    last = "\n3 commits, searched 3 in TIME\n"
+    pager = "sed 's/^/paged /'"
+    check(["--no-color", "hello"], paged + last, rows=10, GIT_PAGER=pager)
+    check(["--no-color", "hello"], everything + last, rows=100, GIT_PAGER=pager)
+    check(["--no-color", "hello"], everything + last, rows=10, GIT_PAGER="cat")
+    code, seen = on_terminal(repo, "--no-color", "hello", rows=10, GIT_PAGER="no-such-pager")
+    if code != 0 or everything.splitlines()[0] not in seen:
+        fail(f"with a pager that does not exist it prints:\n{seen}")
+
+    # Silence would leave you guessing. In a script nothing changes.
+    check(["nowhere"], "git-dig: nothing found for 'nowhere' on this branch. "
+          "Try -i to ignore upper and lower case, or --all to search every branch\n", 1)
+    check(["nowhere", "-i"], "git-dig: nothing found for 'nowhere' on this branch. Try --all to search every branch\n", 1)
+    check(["nowhere", "-i", "--all"], "git-dig: nothing found for 'nowhere'\n", 1)
+    check(["nowhere", "src"], "git-dig: nothing found for 'nowhere src'. To search only in src, put -- before it\n", 1)
+    check(["nowhere", "--quiet"], "", 1)
+    run = dig(repo, "nowhere")
+    if run.returncode != 1 or run.stdout or run.stderr:
+        fail("in a script it is not silent when nothing is found")
+    for easy, full in (["--first", "hello"], ["--reverse", "-n", "1", "hello"]), (["--first", "-n", "2", "hello"], ["--reverse", "-n", "2", "hello"]), \
+            (["say", "hello", "-n", "1", "world"], ["-n", "1", "say hello world"]):
+        if dig(repo, *easy).stdout != dig(repo, *full).stdout or not dig(repo, *full).stdout:
+            fail(f"{easy} and {full} give different answers")
+
+    # Just git dig starts the live search, or shows how to begin if there is no fzf.
+    seen_by_fzf = work + "/fzf-on-a-terminal"
+    code, seen = on_terminal(repo, PATH=tools + os.pathsep + ENV["PATH"], SEEN=seen_by_fzf)
+    if code != 0 or not os.path.exists(seen_by_fzf):
+        fail(f"git dig on its own does not start the live search:\n{seen}")
+    only_git = work + "/git and nothing else"
+    os.mkdir(only_git)
+    os.symlink(shutil.which("git"), only_git + "/git")
+    code, seen = on_terminal(repo, PATH=only_git)
+    if code != 2 or "git dig --first 'parse_config('" not in seen or "the live search needs fzf, " not in seen:
+        fail(f"git dig on its own without fzf exits with {code} and prints:\n{seen}")
+
+
+def ages(repo):
+    os.mkdir(repo)
+    git(repo, "init", "-q", "-b", "main")
+    today = datetime.date.today()
+    wanted = {0: " (today)", 1: " (yesterday)", 2: " (2 days ago)", 13: " (13 days ago)", 14: " (2 weeks ago)", 60: " (8 weeks ago)",
+              61: " (2 months ago)", 730: " (24 months ago)", 731: " (2 years ago)", 4000: " (10 years ago)", -5: ""}
+    for days in wanted:
+        date = today - datetime.timedelta(days)
+        commit(repo, {f"{days}.txt": b"age\n"}, f"{days} days", GIT_AUTHOR_DATE=f"{date}T12:00:00+0000", GIT_AUTHOR_NAME="Ada")
+    seen = on_terminal(repo, "--no-color", "age")[1]
+    for days, text in wanted.items():
+        line = f"  {days} days\n  Ada, {today - datetime.timedelta(days)}{text}\n"
+        if line not in seen:
+            fail(f"on a terminal a commit of {days} days ago is not shown as {line!r}:\n{seen}")
+
+
 def odd_bytes_in_json(repo):
     """JSON has to be valid whatever is in a file. What is not UTF-8 becomes the replacement character."""
     texts = [b"q \"quoted\" \\ back", b"q tab\tnul\0end", b"q latin \xe9", "q \u00e9 \u20ac \U0001f600".encode(), b"q cut \xe2\x82",
@@ -610,6 +720,11 @@ def removed_lines(repo):
         got = dig(repo, "--removed", *arguments).stdout.decode()
         if got != wanted:
             fail(f"output with --removed {arguments}:\n{got}\ninstead of:\n{wanted}")
+    seen = re.sub(r" \(\d+ years ago\)", "", on_terminal(repo, "--no-color", "--quiet", "--removed", "helper")[1])
+    wanted = (f"{sha[4]}  remove helpers\n  Linus, 2024-03-01\n  lib.c\n  - int helper(void);\n  - int helper_two(void);\n"
+              f"    added by Ada, 2024-03-01 in {sha[0]}\n  main.c\n  - helper();\n    added by Grace, 2024-03-01 in {sha[1]}\n")
+    if seen != wanted:
+        fail(f"--removed on a terminal prints:\n{seen}\ninstead of:\n{wanted}")
     line = json.loads(dig(repo, "--removed", "--json", "helper").stdout)["lines"][0]
     if line["added_by"] != dict(commit=git(repo, "rev-parse", sha[0]).decode().strip(), date="2024-03-01", author="Ada", subject="add helpers"):
         fail(f"--removed --json gives this line:\n{line}")
@@ -804,7 +919,8 @@ def mistakes(repo):
     expect("unknown option", dig(repo, "--nope", "x"), 2, b"unknown option")
     expect("bad count", dig(repo, "-n", "many", "x"), 2, b"not a valid value")
     expect("missing value", dig(repo, "x", "-n"), 2, b"needs a value")
-    expect("two strings", dig(repo, "a", "b"), 2, b"after --")
+    expect("two strings", dig(repo, "-e", "a", "b"), 2, b"after --")
+    expect("two strings with -e", dig(repo, "-e", "a", "-e", "b"), 2, b"more than once")
     expect("path outside", dig(repo, "a", "--", "../x"), 2, b"outside the repository")
     expect("a regex that is not valid", dig(repo, "-E", "a(b"), 2, b"this regex is not valid: ")
     expect("a regex that matches nothing at all", dig(repo, "-E", "(needle)*"), 2, b"matches everywhere")
@@ -957,6 +1073,9 @@ def linear_repository():
 def readable_repository():
     output = work + "/output"
     readable_output(output)
+    easy_to_read(output)
+    ages(work + "/ages")
+    ok("on a terminal it is easy to read, long output goes to the pager, and there are tips when nothing is found")
     odd_bytes_in_json(work + "/output")
     removed_lines(work + "/removed")
     ok("the output shows the commit, the file, the line and who had added it, as text and as JSON")

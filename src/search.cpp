@@ -9,6 +9,7 @@
 
 #include "origin.h"
 #include "output.h"
+#include "pager.h"
 
 namespace {
 
@@ -215,6 +216,21 @@ void mention_shallow_commits(const Index& index, const std::vector<Result>& resu
     }
 }
 
+// 134984 becomes 134,984.
+std::string with_commas(size_t number) {
+    std::string text = std::to_string(number);
+    for (int at = int(text.size()) - 3; at > 0; at -= 3) text.insert(at, ",");
+    return text;
+}
+
+// The last line on a terminal, such as "3 of 17 commits, searched 134,984 in 0.02 s".
+std::string summary(size_t shown, size_t found, size_t searched, double seconds) {
+    char time[32];
+    snprintf(time, sizeof time, seconds < 0.01 ? "%.3f" : seconds < 10 ? "%.2f" : "%.1f", seconds);
+    return (shown < found ? with_commas(shown) + " of " : "") + with_commas(found) + (found == 1 ? " commit" : " commits") +
+           ", searched " + with_commas(searched) + " in " + time + " s";
+}
+
 }  // namespace
 
 int search(const Index& index, const Pattern& pattern, const SearchOptions& options) {
@@ -270,6 +286,7 @@ int search(const Index& index, const Pattern& pattern, const SearchOptions& opti
         results.push_back(std::move(result));
     }
     if (options.reverse) std::reverse(results.begin(), results.end());
+    size_t found = results.size();
     if (options.max_count >= 0 && results.size() > size_t(options.max_count)) results.resize(options.max_count);
 
     if (with_lines) add_lines(index, matched, hits, results);
@@ -280,10 +297,22 @@ int search(const Index& index, const Pattern& pattern, const SearchOptions& opti
         for (const Result& result : results) out += to_hex(index.segment(result.commit.segment).sha(result.commit.commit)) + '\n';
     } else if (options.format == SearchOptions::kJson) {
         out = as_json(index, results, pattern);
+    } else if (options.format == SearchOptions::kLines && options.terminal) {
+        out = for_reading(index, results, pattern, options.color);
     } else {
         out = as_text(index, results, pattern, options.color);
     }
-    fwrite(out.data(), 1, out.size(), stdout);
+    double seconds = seconds_now() - options.started;
+    bool for_people = options.terminal && (options.format == SearchOptions::kLines || options.format == SearchOptions::kOneline);
+    if (for_people) {
+        print_in_pager(out);
+    } else {
+        fwrite(out.data(), 1, out.size(), stdout);
+    }
+    if (for_people && !results.empty() && !quiet) {
+        std::string last = summary(results.size(), found, index.history_size(), seconds);
+        printf(options.color ? "\n\033[32m%s\033[m\n" : "\n%s\n", last.c_str());
+    }
     if (fflush(stdout) != 0) die("cannot write the results");
     mention_shallow_commits(index, results);
     return results.empty() ? 1 : 0;

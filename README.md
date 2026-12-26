@@ -4,30 +4,41 @@
 things in git, and on a big repository you wait half a minute for it. git-dig answers the same
 question from an index, in a few hundredths of a second.
 
-That is fast enough to search while you type. This is `git dig --live` on CPython, where every
-key you press starts a new search through 135,000 commits:
+That is fast enough to search while you type. This is `git dig` without a string on CPython, where
+every key you press starts a new search through 135,000 commits:
 
-![git dig --live on CPython: the list of commits follows the string as it is typed](doc/live.gif)
+![git dig on CPython: the list of commits follows the string as it is typed](doc/live.gif)
 
-The plain command prints the commits with the lines that changed:
+With a string it prints the commits and the lines that changed:
 
 ```console
 $ git dig -n 2 PyUnicode_AsUTF8AndSize
-727f7165e806 2026-11-24 gh-160601: Handle surrogate characters in sampling profiler binary output (#160615) (Noah)
-  - Modules/_remote_debugging/binary_io_writer.c: const char *str_data = PyUnicode_AsUTF8AndSize(string, &str_len);
-131a3a66c5f4 2026-10-29 gh-160898: Reject null bytes in `socket.getaddrinfo()` host and port (#160899) (Seth Larson)
-  + Modules/socketmodule.c: pptr = PyUnicode_AsUTF8AndSize(pobj, &plen);
-  + Modules/socketmodule.c: pptr = PyUnicode_AsUTF8AndSize(pstr, &plen);
+727f7165e806  gh-160601: Handle surrogate characters in sampling profiler binary output (#160615)
+  Noah, 2026-11-24 (4 weeks ago)
+  Modules/_remote_debugging/binary_io_writer.c
+  - const char *str_data = PyUnicode_AsUTF8AndSize(string, &str_len);
+
+131a3a66c5f4  gh-160898: Reject null bytes in `socket.getaddrinfo()` host and port (#160899)
+  Seth Larson, 2026-10-29 (8 weeks ago)
+  Modules/socketmodule.c
+  + pptr = PyUnicode_AsUTF8AndSize(pobj, &plen);
+  + pptr = PyUnicode_AsUTF8AndSize(pstr, &plen);
+
+2 of 154 commits, searched 134,984 in 0.02 s
 ```
 
 It also tells you who wrote code that is no longer there, which `git blame` cannot do because
 it only knows the lines that are still in the file:
 
 ```console
-$ git dig --removed -n 1 'def getargspec'
-d89fb9a5a610 2021-10-20 bpo-45320: Remove long-deprecated inspect methods (GH-28618) (Hugo van Kemenade)
-  - Lib/inspect.py: def getargspec(func):
-    added in 37dc2b28834c 2016-01-11 Issue #25486: Resurrect inspect.getargspec in 3.6. Backout a565aad5d6e1. (Yury Selivanov)
+$ git dig --removed -n 1 def getargspec
+d89fb9a5a610  bpo-45320: Remove long-deprecated inspect methods (GH-28618)
+  Hugo van Kemenade, 2021-10-20 (5 years ago)
+  Lib/inspect.py
+  - def getargspec(func):
+    added by Yury Selivanov, 2016-01-11 (10 years ago) in 37dc2b28834c
+
+1 of 2 commits, searched 134,984 in 0.05 s
 ```
 
 The first run in a repository builds the index. After that it looks after itself: if there are
@@ -65,9 +76,12 @@ sudo make install
 ## Usage
 
 ```sh
-git dig 'parse_config('                  # the commits that added or removed this string
+git dig                                  # search while you type, needs fzf
+git dig parse_config                     # the commits that added or removed this string
+git dig def parse_config                 # several words are one string
+git dig 'parse_config('                  # characters such as ( * $ need quotes, that is up to the shell
 git dig -n 5 'parse_config('             # only the five newest
-git dig --reverse -n 1 'parse_config('   # the commit that introduced it
+git dig --first 'parse_config('          # only the commit that introduced it
 git dig 'parse_config(' -- src '*.h'     # only where it changed in these files
 git dig -i 'parse_config('               # upper and lower case are the same
 git dig -E 'parse_?config\('             # a regular expression, as in grep -E
@@ -80,31 +94,33 @@ You can combine these. Under every commit you get the lines with the string that
 (`-`), six at most:
 
 ```console
-$ git dig --reverse -n 1 PyUnicode_AsUTF8AndSize
-d63a3b8beb4a 2011-09-28 Implement PEP 393. (Martin v. Löwis)
-  + Include/unicodeobject.h: Like PyUnicode_AsUTF8AndSize(), this also caches the UTF-8 representation
-  + Include/unicodeobject.h: _PyUnicode_AsStringAndSize is a #define for PyUnicode_AsUTF8AndSize to
-  + Include/unicodeobject.h: #define _PyUnicode_AsStringAndSize PyUnicode_AsUTF8AndSize
-  + Include/unicodeobject.h: PyAPI_FUNC(char *) PyUnicode_AsUTF8AndSize(
-  + Modules/_ctypes/_ctypes.c: proto_str = PyUnicode_AsUTF8AndSize(proto, &proto_len);
-  + Modules/_dbmmodule.c: key.dptr = PyUnicode_AsUTF8AndSize(arg, &size);
+$ git dig --first PyUnicode_AsUTF8AndSize
+d63a3b8beb4a  Implement PEP 393.
+  Martin v. Löwis, 2011-09-28 (15 years ago)
+  Include/unicodeobject.h
+  + Like PyUnicode_AsUTF8AndSize(), this also caches the UTF-8 representation
+  + _PyUnicode_AsStringAndSize is a #define for PyUnicode_AsUTF8AndSize to
+  + #define _PyUnicode_AsStringAndSize PyUnicode_AsUTF8AndSize
+  + PyAPI_FUNC(char *) PyUnicode_AsUTF8AndSize(
+  Modules/_ctypes/_ctypes.c
+  + proto_str = PyUnicode_AsUTF8AndSize(proto, &proto_len);
+  Modules/_dbmmodule.c
+  + key.dptr = PyUnicode_AsUTF8AndSize(arg, &size);
   ... 7 more lines
+
+1 of 154 commits, searched 134,984 in 0.02 s
 ```
 
-`--oneline` leaves those lines out. With `--hashes` you get only the commit hashes, for use in
-a script or to hand to git:
+`--oneline` leaves those lines out. If there is more than fits on the screen, it goes to the pager
+that git uses.
+
+`git dig` without a string is the search from the animation at the top. The list follows what you
+type, below it you see where the selected commit added or removed the string, and enter opens that
+commit in a pager. It needs [fzf](https://github.com/junegunn/fzf) 0.25 or newer. With `--live` you
+can give it something to start with:
 
 ```sh
-git dig --hashes -n 3 'parse_config(' | xargs -r git show
-```
-
-`git dig --live` is the search from the animation at the top. The list follows what you type,
-below it you see where the selected commit added or removed the string, and enter opens that
-commit in a pager. It needs [fzf](https://github.com/junegunn/fzf) 0.25 or newer.
-
-```sh
-git dig --live                     # start with an empty list
-git dig --live 'parse_config('     # start with this string
+git dig --live parse_config        # start with this string
 git dig --live -- src '*.h'        # only where it changed in these files
 git dig --live -iE --all           # with any of the options above
 ```
@@ -113,6 +129,15 @@ git dig --live -iE --all           # with any of the options above
 the string in its diff.
 
 ### In a script or an editor
+
+When the output does not go to a terminal, every commit is one line with the hash, the date, the
+subject and the author, every line below it starts with `+` or `-` and the path, and there is no
+summary at the end. With `--hashes` you get only the commit hashes, for use in a script or to hand
+to git:
+
+```sh
+git dig --hashes -n 3 'parse_config(' | xargs -r git show
+```
 
 `--json` prints every commit as one line of JSON, with the full hash, the lines and, with
 `--removed`, who had added them. `git dig --help` describes the fields.

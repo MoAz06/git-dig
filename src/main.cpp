@@ -15,15 +15,27 @@
 
 namespace {
 
-constexpr char kVersion[] = "0.3.0";
+constexpr char kVersion[] = "0.4.0";
+
+// For somebody who types git dig to see what it does, and does not have fzf.
+constexpr char kExamples[] =
+    "git dig finds the commits that added or removed a string.\n"
+    "\n"
+    "  git dig 'parse_config('             all of them, newest first\n"
+    "  git dig --first 'parse_config('     only the one it came in with\n"
+    "  git dig --removed 'parse_config('   who removed it, and who had added it\n"
+    "  git dig                             search while you type, needs fzf\n"
+    "\n"
+    "The other options are in git dig -h.\n";
 
 constexpr char kUsage[] =
     "usage: git dig [options] <string> [-- <path>...]\n"
-    "       git dig --live [<string>] [-- <path>...]\n"
+    "       git dig [--live] [<string>] [-- <path>...]\n"
     "\n"
     "Shows the commits that added or removed <string>, like git log -S<string>.\n"
-    "The answer comes from an index that is built on the first run and brought\n"
-    "up to date by itself after new commits.\n"
+    "Without a string it searches while you type. The answer comes from an index\n"
+    "that is built on the first run and brought up to date by itself after new commits.\n"
+    "Put quotes around a string with characters such as ( * $ in it.\n"
     "\n"
     "what to look for\n"
     "  -i, --ignore-case\n"
@@ -36,7 +48,8 @@ constexpr char kUsage[] =
     "what to show\n"
     "  --live         search while you type, needs fzf\n"
     "  -n <count>     show at most this many commits\n"
-    "  --reverse      oldest first, so --reverse -n 1 shows where the string first appeared\n"
+    "  --first        only the oldest one, where the string first appeared\n"
+    "  --reverse      oldest first\n"
     "  --oneline      one line per commit, without the matching lines\n"
     "  --hashes       print only the commit hashes\n"
     "  --json         one JSON object per commit, for scripts and editors\n"
@@ -60,9 +73,12 @@ struct Options {
     SearchOptions search;
     std::string directory;
     std::string show;  // the commit for --show
+    std::vector<std::string> words;  // the string, if it was typed without -e
     bool all = false;
     bool has_pattern = false;
+    bool first = false;
     bool live = false;
+    bool nothing_asked = false;  // just git dig, on a terminal
     bool update = false;
     bool rebuild = false;
     bool force = false;
@@ -86,17 +102,13 @@ bool color_by_default() {
 Options parse_arguments(int argc, char** argv) {
     Options options;
     options.search.color = color_by_default();
+    options.search.terminal = isatty(STDOUT_FILENO);
     options.search.threads = std::clamp<long>(std::thread::hardware_concurrency(), 1, 16);
 
     int i = 1;
     auto value = [&]() -> std::string {
         if (i + 1 >= argc) die(std::string(argv[i]) + " needs a value");
         return argv[++i];
-    };
-    auto set_pattern = [&](const std::string& pattern) {
-        if (options.has_pattern) die("more than one search string, put paths after --");
-        options.search.pattern = pattern;
-        options.has_pattern = true;
     };
 
     for (; i < argc; i++) {
@@ -109,7 +121,9 @@ Options parse_arguments(int argc, char** argv) {
         } else if (argument == "-j") {
             options.search.threads = parse_number(value(), 1, 256, "-j");
         } else if (argument == "-e") {
-            set_pattern(value());
+            if (options.has_pattern) die("-e was given more than once");
+            options.search.pattern = value();
+            options.has_pattern = true;
         } else if (argument == "-C") {
             options.directory = value();
         } else if (argument == "-i" || argument == "--ignore-case") {
@@ -124,6 +138,8 @@ Options parse_arguments(int argc, char** argv) {
             options.search.only = SearchOptions::kAdded;
         } else if (argument == "--removed") {
             options.search.only = SearchOptions::kRemoved;
+        } else if (argument == "--first") {
+            options.first = true;
         } else if (argument == "--reverse") {
             options.search.reverse = true;
         } else if (argument == "--hashes") {
@@ -158,14 +174,29 @@ Options parse_arguments(int argc, char** argv) {
         } else if (argument.size() > 1 && argument[0] == '-') {
             die("unknown option " + argument + ", see git dig -h");
         } else {
-            set_pattern(argument);
+            options.words.push_back(argument);
         }
+    }
+
+    if (options.has_pattern && !options.words.empty()) die("more than one search string, put paths after --");
+    // Several words are one string, so that simple ones do not need quotes.
+    for (const std::string& word : options.words) {
+        if (options.has_pattern) options.search.pattern += ' ';
+        options.search.pattern += word;
+        options.has_pattern = true;
+    }
+    if (options.first) {
+        options.search.reverse = true;
+        if (options.search.max_count < 0) options.search.max_count = 1;
     }
 
     if (!options.show.empty() && !options.has_pattern) die("--show needs a search string as well");
     if (!options.has_pattern && !options.update && !options.rebuild && !options.live) {
-        fputs(kUsage, stderr);
-        exit(2);
+        if (!options.search.terminal || !isatty(STDIN_FILENO)) {
+            fputs(kUsage, stderr);
+            exit(2);
+        }
+        options.live = options.nothing_asked = true;
     }
     if (options.has_pattern && options.search.pattern.empty()) die("the search string is empty");
     // The index knows lines, so it cannot say anything about a string that spans two of them.
@@ -207,9 +238,25 @@ std::string path_in_repository(const std::string& prefix, const std::string& typ
     return result;
 }
 
+// What to say on a terminal when there are no results.
+std::string nothing_found(const Options& options) {
+    std::string text = "nothing found for '" + options.search.pattern + "'";
+    for (size_t i = 1; i < options.words.size(); i++)
+        if (access(options.words[i].c_str(), F_OK) == 0) return text + ". To search only in " + options.words[i] + ", put -- before it";
+    if (!options.all) text += " on this branch";
+    if (!options.search.paths.empty()) text += " in these files";
+    if (options.search.ignore_case && options.all) return text;
+    text += ". Try ";
+    if (!options.search.ignore_case) text += "-i to ignore upper and lower case";
+    if (!options.search.ignore_case && !options.all) text += ", or ";
+    if (!options.all) text += "--all to search every branch";
+    return text;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
+    double started = seconds_now();
     Options options = parse_arguments(argc, argv);
     if (!options.directory.empty() && chdir(options.directory.c_str()) != 0) die("cannot go to " + options.directory);
 
@@ -226,15 +273,29 @@ int main(int argc, char** argv) try {
 #endif
     if (!options.show.empty()) return show_commit(options.show, *pattern, options.search);
 
+    if (options.live) {  // for the same reason
+        std::string problem = problem_with_fzf();
+        if (options.nothing_asked && !problem.empty()) {
+            fputs(kExamples, stderr);
+            note(problem);
+            return 2;
+        }
+        if (!problem.empty()) die(problem);
+    }
+
     Repository repo = find_repository(options.all);
     const SearchOptions as_typed = options.search;
     for (std::string& path : options.search.paths) path = path_in_repository(repo.prefix, path);
 
-    if (options.live) check_fzf();  // for the same reason
     Index index(repo, options.all);
-    index.refresh(options.search.threads, options.rebuild, options.force);
+    // How long the index took has been said by then.
+    if (index.refresh(options.search.threads, options.rebuild, options.force)) started = seconds_now();
     if (options.live) return live_search(as_typed, options.all, !index.shallow_commits().empty());
-    return pattern ? search(index, *pattern, options.search) : 0;
+    if (!pattern) return 0;
+    options.search.started = started;
+    int status = search(index, *pattern, options.search);
+    if (status == 1 && options.search.terminal && options.search.max_count != 0) note(nothing_found(options));
+    return status;
 } catch (const std::bad_alloc&) {
     die("out of memory");
 } catch (const std::exception& e) {

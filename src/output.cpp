@@ -1,6 +1,8 @@
 #include "output.h"
 
 #include <algorithm>
+#include <chrono>
+#include <ctime>
 
 namespace {
 
@@ -10,10 +12,12 @@ struct Colors {
     const char* removed = "";
     const char* match = "";
     const char* match_end = "";
+    const char* subject = "";
+    const char* detail = "";
     const char* reset = "";
 };
 
-constexpr Colors kColors = {"\033[33m", "\033[32m", "\033[31m", "\033[1m", "\033[22m", "\033[m"};
+constexpr Colors kColors = {"\033[33m", "\033[32m", "\033[31m", "\033[1m", "\033[22m", "\033[1m", "\033[2m", "\033[m"};
 
 struct CommitInfo {
     std::string_view date, author, subject;
@@ -100,6 +104,37 @@ void append_line(std::string& out, const Index& index, const ShownLine& shown, c
     append_excerpt(out, text_of(index, shown.line), pattern, colors);
     out += colors.reset;
     out += '\n';
+}
+
+// How long ago a date like 2021-10-20 was. Empty for a date in the future, some commits have one.
+std::string age_of(std::string_view date) {
+    int year;
+    unsigned month, day;
+    if (sscanf(std::string(date).c_str(), "%d-%u-%u", &year, &month, &day) != 3) return "";
+    auto day_number = [](int year, unsigned month, unsigned day) {
+        using namespace std::chrono;
+        return sys_days(std::chrono::year(year) / std::chrono::month(month) / std::chrono::day(day)).time_since_epoch().count();
+    };
+    time_t now = time(nullptr);
+    tm today = *localtime(&now);
+    long days = day_number(today.tm_year + 1900, today.tm_mon + 1, today.tm_mday) - day_number(year, month, day);
+
+    auto ago = [](long count, const char* unit) { return std::to_string(count) + ' ' + unit + (count == 1 ? " ago" : "s ago"); };
+    if (days < 0) return "";
+    if (days == 0) return "today";
+    if (days == 1) return "yesterday";
+    if (days < 14) return ago(days, "day");
+    if (days < 61) return ago(days / 7, "week");
+    if (days < 731) return ago(days * 12 / 365, "month");
+    return ago(days * 4 / 1461, "year");
+}
+
+void append_who_and_when(std::string& out, const CommitInfo& info) {
+    append_clean(out, info.author);
+    out += ", ";
+    append_clean(out, info.date);
+    std::string age = age_of(info.date);
+    if (!age.empty()) out += " (" + age + ")";
 }
 
 // The length of the UTF-8 character that the text starts with, 0 if it starts with something else.
@@ -195,6 +230,42 @@ std::string as_text(const Index& index, const std::vector<Result>& results, cons
             append_header(out, index, *line.added_by, colors);
         }
         if (result.more_lines) out += "  ... " + std::to_string(result.more_lines) + " more lines\n";
+    }
+    return out;
+}
+
+std::string for_reading(const Index& index, const std::vector<Result>& results, const Pattern& pattern, bool color) {
+    Colors colors = color ? kColors : Colors{};
+    std::string out;
+    for (const Result& result : results) {
+        if (!out.empty()) out += '\n';
+        CommitInfo info = info_of(index, result.commit);
+        out += colors.hash + hash_of(index, result.commit).substr(0, 12) + colors.reset + "  " + colors.subject;
+        append_clean(out, info.subject);
+        out += std::string(colors.reset) + "\n  " + colors.detail;
+        append_who_and_when(out, info);
+        out += std::string(colors.reset) + '\n';
+
+        for (size_t i = 0; i < result.lines.size(); i++) {
+            const ShownLine& line = result.lines[i];
+            const Segment& segment = index.segment(line.line.segment);
+            if (i == 0 || line.change != result.lines[i - 1].change) {
+                out += "  ";
+                append_clean(out, segment.path(segment.change(line.change).path));
+                out += '\n';
+            }
+            out += std::string("  ") + (line.added ? colors.added : colors.removed) + (line.added ? "+ " : "- ");
+            append_excerpt(out, text_of(index, line.line), pattern, colors);
+            out += std::string(colors.reset) + '\n';
+
+            bool again = i + 1 < result.lines.size() && result.lines[i + 1].added_by == line.added_by;
+            if (!line.added_by || again) continue;
+            out += std::string("    ") + colors.detail + "added by ";
+            append_who_and_when(out, info_of(index, *line.added_by));
+            out += std::string(" in ") + colors.reset + colors.hash + hash_of(index, *line.added_by).substr(0, 12) + colors.reset + '\n';
+        }
+        if (result.more_lines)
+            out += std::string("  ") + colors.detail + "... " + std::to_string(result.more_lines) + " more lines" + colors.reset + '\n';
     }
     return out;
 }
