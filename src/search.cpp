@@ -233,7 +233,7 @@ std::string summary(size_t shown, size_t found, size_t searched, double seconds)
 
 }  // namespace
 
-int search(const Index& index, const Pattern& pattern, const SearchOptions& options) {
+CommitCount search(const Index& index, const Pattern& pattern, const SearchOptions& options) {
     struct Task {
         uint32_t segment;
         uint64_t first_block;
@@ -276,7 +276,8 @@ int search(const Index& index, const Pattern& pattern, const SearchOptions& opti
     });
 
     std::vector<Result> results;
-    for (size_t i = 0; i < hits.size();) {
+    size_t changed = 0;
+    for (size_t i = 0; i < hits.size(); changed++) {
         Result result{{hits[i].segment, hits[i].commit}, 0, {}};
         for (uint32_t position = hits[i].position; i < hits.size() && hits[i].position == position; i++)
             result.change += hits[i].matches;
@@ -315,5 +316,5 @@ int search(const Index& index, const Pattern& pattern, const SearchOptions& opti
     }
     if (fflush(stdout) != 0) die("cannot write the results");
     mention_shallow_commits(index, results);
-    return results.empty() ? 1 : 0;
+    return {results.size(), changed};
 }

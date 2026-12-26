@@ -24,6 +24,10 @@ struct SearchOptions {
     int threads = 1;
 };
 
+struct CommitCount {
+    size_t printed = 0;
+    size_t changed = 0;  // all commits that changed the number of matches, without a look at `only` or `max_count`
+};
+
 // Prints the commits in which the number of matches changed.
-// Returns the exit status: 0 if there are any, 1 if not.
-int search(const Index& index, const Pattern& pattern, const SearchOptions& options);
+CommitCount search(const Index& index, const Pattern& pattern, const SearchOptions& options);

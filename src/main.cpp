@@ -239,7 +239,15 @@ std::string path_in_repository(const std::string& prefix, const std::string& typ
 }
 
 // What to say on a terminal when there are no results.
-std::string nothing_found(const Options& options) {
+std::string nothing_found(const Options& options, size_t other_commits) {
+    if (other_commits > 0) {  // so it does occur, only not in the way that was asked for
+        bool removed = options.search.only == SearchOptions::kRemoved;
+        std::string count = other_commits == 1 ? "commit" : std::to_string(other_commits) + " commits";
+        return std::string("no commit") + (options.all ? "" : " on this branch") + (removed ? " removed '" : " added '") +
+               options.search.pattern + "'" + (options.search.paths.empty() ? "" : " in these files") + ". Leave out " +
+               (removed ? "--removed" : "--added") + " to see the " + count + " that " + (removed ? "added" : "removed") + " or moved it";
+    }
+
     std::string text = "nothing found for '" + options.search.pattern + "'";
     for (size_t i = 1; i < options.words.size(); i++)
         if (access(options.words[i].c_str(), F_OK) == 0) return text + ". To search only in " + options.words[i] + ", put -- before it";
@@ -293,9 +301,10 @@ int main(int argc, char** argv) try {
     if (options.live) return live_search(as_typed, options.all, !index.shallow_commits().empty());
     if (!pattern) return 0;
     options.search.started = started;
-    int status = search(index, *pattern, options.search);
-    if (status == 1 && options.search.terminal && options.search.max_count != 0) note(nothing_found(options));
-    return status;
+    CommitCount count = search(index, *pattern, options.search);
+    if (count.printed > 0) return 0;
+    if (options.search.terminal && options.search.max_count != 0) note(nothing_found(options, count.changed));
+    return 1;
 } catch (const std::bad_alloc&) {
     die("out of memory");
 } catch (const std::exception& e) {

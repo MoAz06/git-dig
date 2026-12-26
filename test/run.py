@@ -641,6 +641,11 @@ def easy_to_read(repo):
     check(["nowhere", "-i", "--all"], "git-dig: nothing found for 'nowhere'\n", 1)
     check(["nowhere", "src"], "git-dig: nothing found for 'nowhere src'. To search only in src, put -- before it\n", 1)
     check(["nowhere", "--quiet"], "", 1)
+    check(["nowhere", "--removed", "-i", "--all"], "git-dig: nothing found for 'nowhere'\n", 1)
+    check(["--removed", "hello", "again"], "git-dig: no commit on this branch removed 'hello again'. "
+          "Leave out --removed to see the commit that added or moved it\n", 1)
+    check(["--removed", "--all", "hello", "--", "many.txt"], "git-dig: no commit removed 'hello' in these files. "
+          "Leave out --removed to see the 2 commits that added or moved it\n", 1)
     run = dig(repo, "nowhere")
     if run.returncode != 1 or run.stdout or run.stderr:
         fail("in a script it is not silent when nothing is found")
@@ -676,6 +681,23 @@ def ages(repo):
         line = f"  {days} days\n  Ada, {today - datetime.timedelta(days)}{text}\n"
         if line not in seen:
             fail(f"on a terminal a commit of {days} days ago is not shown as {line!r}:\n{seen}")
+
+
+def only_removed(repo):
+    """What came in with a merge has no commit that added it, because merges are skipped."""
+    os.mkdir(repo)
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, {"a.txt": b"a\n"})
+    git(repo, "checkout", "-q", "-b", "side")
+    commit(repo, {"b.txt": b"b\n"})
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+    commit(repo, {"c.txt": b"from nowhere\n"}, "merge")
+    commit(repo, {"c.txt": b"\n"}, "remove it")
+    wanted = "git-dig: no commit on this branch added 'from nowhere'. Leave out --added to see the commit that removed or moved it\n"
+    got = on_terminal(repo, "--added", "from nowhere")
+    if got != (1, wanted):
+        fail(f"--added for something that was only removed prints {got}")
 
 
 def odd_bytes_in_json(repo):
@@ -1075,6 +1097,7 @@ def readable_repository():
     readable_output(output)
     easy_to_read(output)
     ages(work + "/ages")
+    only_removed(work + "/only-removed")
     ok("on a terminal it is easy to read, long output goes to the pager, and there are tips when nothing is found")
     odd_bytes_in_json(work + "/output")
     removed_lines(work + "/removed")
