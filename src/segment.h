@@ -133,7 +133,7 @@ struct SegmentContents {
 };
 
 struct Posting {
-    uint32_t line;
+    uint32_t line;  // the id that LineStore::add gave
     uint32_t change;
     int32_t delta;  // how many more times the line occurs after the change
 };

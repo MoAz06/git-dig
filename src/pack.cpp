@@ -154,24 +154,27 @@ UnpackPlan Pack::plan(const std::vector<WantedObject>& wanted) const {
     for (uint32_t i = 0; i < nodes.size(); i++)
         if (nodes[i].base != kNone) plan.children[next[nodes[i].base]++] = i;
 
-    // Start the largest trees first, so the threads finish at about the same time.
-    std::vector<std::pair<uint64_t, uint32_t>> roots;  // work, node
-    std::vector<uint32_t> todo;
-    for (uint32_t i = 0; i < nodes.size(); i++) {
-        if (nodes[i].base != kNone) continue;
-        uint64_t work = 0;
-        todo.assign(1, i);
-        while (!todo.empty()) {
-            uint32_t node = todo.back();
-            todo.pop_back();
-            work += nodes[node].size + kCostPerObject;
-            todo.insert(todo.end(), plan.children.begin() + plan.first_child[node],
-                        plan.children.begin() + plan.first_child[node + 1]);
-        }
-        roots.push_back({work, i});
+    for (uint32_t i = 0; i < nodes.size(); i++)
+        if (nodes[i].base == kNone) plan.roots.push_back(i);
+
+    // The work for a node and everything on top of it. In `order` a node comes after its base.
+    std::vector<uint32_t> order = plan.roots;
+    order.reserve(nodes.size());
+    for (size_t i = 0; i < order.size(); i++)
+        order.insert(order.end(), plan.children.begin() + plan.first_child[order[i]],
+                     plan.children.begin() + plan.first_child[order[i] + 1]);
+    std::vector<uint64_t> work(nodes.size());
+    for (size_t i = order.size(); i-- > 0;) {
+        const UnpackPlan::Node& node = nodes[order[i]];
+        work[order[i]] += node.size + kCostPerObject;
+        if (node.base != kNone) work[node.base] += work[order[i]];
     }
-    std::sort(roots.rbegin(), roots.rend());
-    for (auto& root : roots) plan.roots.push_back(root.second);
+
+    // Start the largest trees first, so the threads finish at about the same time.
+    std::sort(plan.roots.begin(), plan.roots.end(), [&](uint32_t a, uint32_t b) { return work[a] > work[b]; });
+    for (size_t i = 0; i < nodes.size(); i++)
+        std::sort(plan.children.begin() + plan.first_child[i], plan.children.begin() + plan.first_child[i + 1],
+                  [&](uint32_t a, uint32_t b) { return work[a] < work[b]; });
     return plan;
 }
 
@@ -201,7 +204,9 @@ void DeltaWalker::walk(uint32_t root, const Visit& visit) {
     size_t depth = 0;
     while (true) {
         Level& parent = levels_[depth];
-        if (parent.next_child == plan_.first_child[parent.node + 1]) {
+        uint32_t end = plan_.first_child[parent.node + 1];
+        if (parent.next_child == end) {
+            release(parent.content);  // has been done already if there were children
             if (depth == 0) return;
             depth--;
             continue;
@@ -210,6 +215,7 @@ void DeltaWalker::walk(uint32_t root, const Visit& visit) {
         Level& level = enter(++depth, child);
         inflate(child, delta_);
         apply_delta(parent.content, level.content);
+        if (parent.next_child == end) release(parent.content);
         show(level);
     }
 }
@@ -219,7 +225,15 @@ DeltaWalker::Level& DeltaWalker::enter(size_t depth, uint32_t node) {
     Level& level = levels_[depth];
     level.node = node;
     level.next_child = plan_.first_child[node];
+    if (!spare_.empty()) {
+        std::swap(level.content, spare_.back());
+        spare_.pop_back();
+    }
     return level;
+}
+
+void DeltaWalker::release(Buffer& content) {
+    if (content.data) std::swap(content, spare_.emplace_back());
 }
 
 void DeltaWalker::inflate(uint32_t node, Buffer& out) {

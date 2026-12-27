@@ -105,19 +105,15 @@ private:
     std::vector<uint64_t> first_line_ = std::vector<uint64_t>(kShards + 1, 0);
 };
 
-struct LineList {
-    const uint32_t* ids = nullptr;
-    uint32_t count = 0;
-};
-
-// Splits files into line ids. One per thread, the lists live as long as the splitter.
+// Splits files into line ids. One per thread.
 class LineSplitter {
 public:
     explicit LineSplitter(LineStore& store) : store_(store) {
         if (!cache_) die("out of memory");
     }
 
-    LineList split(const uint8_t* p, size_t size) {
+    // The ids are valid until the next call.
+    const std::vector<uint32_t>& split(const uint8_t* p, size_t size) {
         ids_.clear();
         const uint8_t* end = p + size;
         while (p < end) {
@@ -130,25 +126,11 @@ public:
             ids_.push_back(cached.id);
             p += length + 1;
         }
-        return keep();
+        return ids_;
     }
 
 private:
     static constexpr int kCacheBits = 18;
-    static constexpr size_t kChunk = 1 << 22;
-
-    LineList keep() {
-        if (ids_.size() > room_) {
-            room_ = std::max(ids_.size(), kChunk);
-            chunks_.emplace_back(new uint32_t[room_]);
-            next_ = chunks_.back().get();
-        }
-        std::copy(ids_.begin(), ids_.end(), next_);
-        LineList list{next_, uint32_t(ids_.size())};
-        next_ += ids_.size();
-        room_ -= ids_.size();
-        return list;
-    }
 
     struct Cached {
         uint64_t hash;
@@ -162,7 +144,4 @@ private:
     // From calloc: the system only hands out the parts of it that get used, which keeps small updates fast.
     std::unique_ptr<Cached[], Free> cache_{static_cast<Cached*>(calloc(size_t(1) << kCacheBits, sizeof(Cached)))};
     std::vector<uint32_t> ids_;
-    std::vector<std::unique_ptr<uint32_t[]>> chunks_;
-    uint32_t* next_ = nullptr;
-    size_t room_ = 0;
 };

@@ -4,7 +4,12 @@
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
+#include <span>
 #include <unordered_map>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "pack.h"
 
@@ -215,16 +220,114 @@ bool is_partial_clone(const std::string& objects_dir) {
     return false;
 }
 
-// Turns every file version into a list of line ids.
+// Compares two versions of a file as bags of lines, so moved lines cancel out.
+class FileDiffer {
+public:
+    using Ids = std::span<const uint32_t>;
+
+    void diff(Ids before, Ids after, uint32_t change, std::vector<Posting>& out) {
+        size_t shortest = std::min(before.size(), after.size());
+        size_t head = 0;
+        while (head < shortest && before[head] == after[head]) head++;
+        size_t tail = 0;
+        while (tail < shortest - head && before[before.size() - 1 - tail] == after[after.size() - 1 - tail]) tail++;
+
+        old_.assign(before.begin() + head, before.end() - tail);
+        new_.assign(after.begin() + head, after.end() - tail);
+        std::sort(old_.begin(), old_.end());
+        std::sort(new_.begin(), new_.end());
+
+        auto o = old_.begin(), n = new_.begin();
+        while (o != old_.end() || n != new_.end()) {
+            uint32_t id = o == old_.end() ? *n : n == new_.end() ? *o : std::min(*o, *n);
+            int32_t delta = 0;
+            for (; o != old_.end() && *o == id; ++o) delta--;
+            for (; n != new_.end() && *n == id; ++n) delta++;
+            if (delta) out.push_back({id, change, delta});
+        }
+    }
+
+private:
+    std::vector<uint32_t> old_, new_;
+};
+
+// Takes the file versions in any order. It compares the two versions of a change as soon as both are
+// there, and forgets a version once all changes with it are done. In a packfile the versions of a file
+// are close together, so it never has many at a time. All of them would take gigabytes.
+class ChangeComparer {
+public:
+    ChangeComparer(const NewHistory& history, int threads)
+        : versions_(history.versions), files_(history.files.size()), sides_left_(versions_.size()), threads_(threads) {
+        for (uint32_t change = 0; change < versions_.size(); change++) {
+            for (uint32_t file : {versions_[change].first, versions_[change].second}) {
+                if (file == kNoFile) continue;
+                files_[file].changes_left++;
+                sides_left_[change]++;
+            }
+        }
+        first_change_.assign(files_.size() + 1, 0);
+        for (size_t i = 0; i < files_.size(); i++) first_change_[i + 1] = first_change_[i] + files_[i].changes_left;
+        changes_.resize(first_change_.back());
+        std::vector<uint32_t> next(first_change_.begin(), first_change_.end() - 1);
+        for (uint32_t change = 0; change < versions_.size(); change++)
+            for (uint32_t file : {versions_[change].first, versions_[change].second})
+                if (file != kNoFile) changes_[next[file]++] = change;
+    }
+
+    void add(uint32_t file, const std::vector<uint32_t>& ids, int thread) {
+        files_[file].ids.reset(new uint32_t[ids.size()]);
+        files_[file].count = ids.size();
+        std::copy(ids.begin(), ids.end(), files_[file].ids.get());
+        // The thread that brings the second version does the work.
+        for (uint32_t i = first_change_[file]; i < first_change_[file + 1]; i++)
+            if (sides_left_[changes_[i]].fetch_sub(1, std::memory_order_acq_rel) == 1) compare(changes_[i], threads_[thread]);
+    }
+
+    std::vector<std::vector<Posting>> postings() {
+        std::vector<std::vector<Posting>> all;
+        for (Thread& thread : threads_) all.push_back(std::move(thread.postings));
+        return all;
+    }
+
+private:
+    struct File {
+        std::unique_ptr<uint32_t[]> ids;
+        uint32_t count = 0;
+        std::atomic<uint32_t> changes_left = 0;
+    };
+    struct Thread {
+        FileDiffer differ;
+        std::vector<Posting> postings;
+    };
+
+    FileDiffer::Ids ids_of(uint32_t file) const {
+        return file == kNoFile ? FileDiffer::Ids() : FileDiffer::Ids(files_[file].ids.get(), files_[file].count);
+    }
+
+    void compare(uint32_t change, Thread& thread) {
+        auto [before, after] = versions_[change];
+        thread.differ.diff(ids_of(before), ids_of(after), change, thread.postings);
+        for (uint32_t file : {before, after})
+            if (file != kNoFile && files_[file].changes_left.fetch_sub(1, std::memory_order_acq_rel) == 1) files_[file].ids.reset();
+    }
+
+    const std::vector<std::pair<uint32_t, uint32_t>>& versions_;
+    std::vector<File> files_;
+    std::vector<uint32_t> first_change_, changes_;  // of file i: changes_[first_change_[i] .. first_change_[i + 1]]
+    std::vector<std::atomic<uint8_t>> sides_left_;  // per change: how many of its versions are not there yet
+    std::vector<Thread> threads_;
+};
+
+// Unpacks every file version, splits it in lines and hands those to the comparer.
 class FileReader {
 public:
-    FileReader(const std::vector<FileVersion>& files, LineStore& lines, int threads, bool partial)
-        : files_(files), partial_(partial), lists_(files.size()), done_(files.size(), 0) {
+    FileReader(const std::vector<FileVersion>& files, LineStore& lines, ChangeComparer& comparer, int threads, bool partial)
+        : files_(files), comparer_(comparer), partial_(partial), done_(files.size(), 0) {
         splitters_.reserve(threads);
         for (int i = 0; i < threads; i++) splitters_.emplace_back(lines);
     }
 
-    std::vector<LineList> read(const Repository& repo) {
+    void read(const Repository& repo) {
         for (uint32_t file = 0; file < files_.size(); file++) {
             if (files_[file].kind != kSubmodule) continue;
             // Git searches a submodule as if it were a file with this one line.
@@ -233,7 +336,6 @@ public:
         }
         for (const std::string& idx_file : find_packs(repo.objects_dir)) read_pack(idx_file);
         read_through_git();
-        return std::move(lists_);
     }
 
 private:
@@ -245,7 +347,7 @@ private:
     }
 
     void keep(uint32_t file, int thread, const uint8_t* data, size_t size) {
-        lists_[file] = splitters_[thread].split(data, size);
+        comparer_.add(file, splitters_[thread].split(data, size), thread);
         done_[file] = 1;
     }
 
@@ -302,62 +404,17 @@ private:
     }
 
     const std::vector<FileVersion>& files_;
+    ChangeComparer& comparer_;
     bool partial_;  // a partial clone, where a file can be missing
     std::vector<LineSplitter> splitters_;
-    std::vector<LineList> lists_;
     std::vector<uint8_t> done_;  // a byte each, so threads can set them side by side
 };
 
-// Compares two versions of a file as bags of lines, so moved lines cancel out.
-class FileDiffer {
-public:
-    explicit FileDiffer(const LineStore& lines) : lines_(lines) {}
-
-    void diff(LineList before, LineList after, uint32_t change, std::vector<Posting>& out) {
-        uint32_t shortest = std::min(before.count, after.count);
-        uint32_t head = 0;
-        while (head < shortest && before.ids[head] == after.ids[head]) head++;
-        uint32_t tail = 0;
-        while (tail < shortest - head && before.ids[before.count - 1 - tail] == after.ids[after.count - 1 - tail]) tail++;
-
-        old_.assign(before.ids + head, before.ids + before.count - tail);
-        new_.assign(after.ids + head, after.ids + after.count - tail);
-        std::sort(old_.begin(), old_.end());
-        std::sort(new_.begin(), new_.end());
-
-        auto o = old_.begin(), n = new_.begin();
-        while (o != old_.end() || n != new_.end()) {
-            uint32_t id = o == old_.end() ? *n : n == new_.end() ? *o : std::min(*o, *n);
-            int32_t delta = 0;
-            for (; o != old_.end() && *o == id; ++o) delta--;
-            for (; n != new_.end() && *n == id; ++n) delta++;
-            if (delta) out.push_back({lines_.final_number(id), change, delta});
-        }
-    }
-
-private:
-    const LineStore& lines_;
-    std::vector<uint32_t> old_, new_;
-};
-
-std::vector<std::vector<Posting>> diff_changes(const NewHistory& history, const std::vector<LineList>& lists,
-                                               const LineStore& lines, int threads) {
-    constexpr size_t kBatch = 64;
-    std::vector<std::vector<Posting>> postings(threads);
-    std::atomic<size_t> next{0};
-    auto lines_of = [&](uint32_t file) { return file == kNoFile ? LineList{} : lists[file]; };
-
-    run_parallel(threads, [&](int thread) {
-        FileDiffer differ(lines);
-        for (size_t start; (start = next.fetch_add(kBatch, std::memory_order_relaxed)) < history.versions.size();) {
-            size_t end = std::min(start + kBatch, history.versions.size());
-            for (size_t i = start; i < end; i++) {
-                auto [before, after] = history.versions[i];
-                differ.diff(lines_of(before), lines_of(after), i, postings[thread]);
-            }
-        }
-    });
-    return postings;
+// glibc keeps memory that was freed. With this it gives larger pieces back to the system at once.
+void give_memory_back() {
+#ifdef __GLIBC__
+    mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+#endif
 }
 
 }  // namespace
@@ -369,12 +426,11 @@ void build_segment(const Repository& repo, const std::vector<Sha>& commits, cons
     threads = std::clamp<size_t>(history.files.size() / 32, 1, threads);
 
     LineStore lines;
-    FileReader reader(history.files, lines, threads, partial);
-    std::vector<LineList> lists = reader.read(repo);
+    give_memory_back();
+    ChangeComparer comparer(history, threads);
+    FileReader(history.files, lines, comparer, threads, partial).read(repo);
     lines.finish();
-
-    auto postings = diff_changes(history, lists, lines, threads);
-    write_segment(path, lines, std::move(postings), history.contents, threads);
+    write_segment(path, lines, comparer.postings(), history.contents, threads);
 }
 
 void merge_segments(const std::vector<const Segment*>& segments, const std::string& path, int threads) {
@@ -410,9 +466,9 @@ void merge_segments(const std::vector<const Segment*>& segments, const std::stri
         if (segment.line_count() > 0) {
             PostingReader reader = segment.postings(0);
             for (uint32_t line = 0; line < segment.line_count(); line++) {
-                uint32_t number = lines.final_number(ids[s][line]);
+                uint32_t id = ids[s][line];
                 reader.read_line([&](uint32_t change, int32_t delta) {
-                    postings.push_back({number, first_change + change, delta});
+                    postings.push_back({id, first_change + change, delta});
                 });
             }
         }

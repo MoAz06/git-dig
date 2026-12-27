@@ -22,6 +22,7 @@ constexpr char kStateMagic[8] = "dstate2";
 constexpr size_t kMaxTips = 8;
 constexpr size_t kMaxSegments = 64;
 constexpr size_t kManyCommits = 1000;
+constexpr uint64_t kMemoryPerPackByte = 3;   // for a build
 constexpr uint64_t kMemoryPerIndexByte = 6;  // for merging segments, measured on CPython
 
 // The state file starts with this. Then come the tips, the starts of both histories and for every
@@ -89,12 +90,12 @@ std::string gigabytes(uint64_t bytes) {
     return text;
 }
 
-// A build keeps every version of every file in memory, as a list of line numbers. For the history of
-// HEAD in redis, git and CPython that came to 3.9, 4.8 and 5.3 times the size of the packfiles, for
-// all branches to 4.2, 4.9 and 6.2 times. Running out halfway takes minutes and can freeze the
-// machine, so it is better to say no at the start. `part` is the part of all commits that is new.
-void check_memory(const std::string& objects_dir, bool all, double part) {
-    uint64_t needed = part * (all ? 6 : 5) * size_of_packs(objects_dir), available = free_memory();
+// In fresh clones of redis, git and CPython a build took a bit over twice the size of the packfiles, and
+// that includes the packfiles themselves. It takes more if those are packed very tightly. Running out
+// halfway takes minutes and can freeze the machine, so it is better to say no at the start.
+// `part` is the part of all commits that is new.
+void check_memory(const std::string& objects_dir, double part) {
+    uint64_t needed = part * kMemoryPerPackByte * size_of_packs(objects_dir), available = free_memory();
     if (available == 0 || needed <= available) return;
     die("this may need " + gigabytes(needed) + " of memory and only " + gigabytes(available) +
         " is free. Add --force to try anyway");
@@ -280,7 +281,7 @@ void Index::add_new_commits(int threads, bool force) {
     // A few new commits always fit.
     bool many = commits.size() >= kManyCommits;
     if (!force && (many || entries_.empty()))
-        check_memory(repo_.objects_dir, all_, double(commits.size()) / (commits.size() + commit_count()));
+        check_memory(repo_.objects_dir, double(commits.size()) / (commits.size() + commit_count()));
 
     double start = seconds_now();
     bool mention = many && !quiet;

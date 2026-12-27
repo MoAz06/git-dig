@@ -18,7 +18,8 @@ struct EncodedPart {
 };
 
 // Sorts the postings by line and packs them. Every thread does a part of the lines.
-std::vector<EncodedPart> encode_postings(std::vector<std::vector<Posting>> postings, uint64_t line_count, int threads) {
+std::vector<EncodedPart> encode_postings(std::vector<std::vector<Posting>> postings, const LineStore& lines, int threads) {
+    uint64_t line_count = lines.line_count();
     struct Entry {
         uint32_t change;
         int32_t delta;
@@ -27,13 +28,13 @@ std::vector<EncodedPart> encode_postings(std::vector<std::vector<Posting>> posti
     // Counting sort by line.
     std::vector<uint64_t> first(line_count + 1, 0);
     for (auto& part : postings)
-        for (auto& p : part) first[p.line + 1]++;
+        for (auto& p : part) first[lines.final_number(p.line) + 1]++;
     for (uint64_t i = 0; i < line_count; i++) first[i + 1] += first[i];
 
     std::vector<Entry> entries(first[line_count]);
     std::vector<uint64_t> next = first;
     for (auto& part : postings) {
-        for (auto& p : part) entries[next[p.line]++] = {p.change, p.delta};
+        for (auto& p : part) entries[next[lines.final_number(p.line)]++] = {p.change, p.delta};
         std::vector<Posting>().swap(part);  // free it now, this is a lot of memory
     }
 
@@ -192,7 +193,7 @@ std::string_view Segment::string(Section starts, Section bytes, uint64_t number)
 void write_segment(const std::string& path, const LineStore& lines, std::vector<std::vector<Posting>> postings,
                    const SegmentContents& contents, int threads) {
     if (contents.changes.size() >= UINT32_MAX || contents.commits.size() >= UINT32_MAX) die("too many changes for one index");
-    std::vector<EncodedPart> parts = encode_postings(std::move(postings), lines.line_count(), threads);
+    std::vector<EncodedPart> parts = encode_postings(std::move(postings), lines, threads);
 
     uint64_t text_size = 0;
     for (int i = 0; i < LineStore::kShards; i++) text_size += lines.text(i).size();

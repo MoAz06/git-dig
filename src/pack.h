@@ -32,7 +32,7 @@ struct UnpackPlan {
 
     std::vector<Node> nodes;
     std::vector<uint32_t> roots;  // most work first
-    // The deltas on top of node i are children[first_child[i] .. first_child[i + 1]].
+    // The deltas on top of node i are children[first_child[i] .. first_child[i + 1]], most work last.
     std::vector<uint32_t> first_child;
     std::vector<uint32_t> children;
 };
@@ -70,7 +70,8 @@ struct Buffer {
     void resize(size_t n);  // does not keep the old contents
 };
 
-// Unpacks a tree of the plan depth first, so every object is unpacked exactly once.
+// Unpacks a tree of the plan depth first, so every object is unpacked exactly once. An object is kept
+// until its last child is there. That child has most of the tree below it, so there are never many.
 class DeltaWalker {
 public:
     using Visit = std::function<void(uint32_t tag, const uint8_t* data, size_t size)>;
@@ -91,6 +92,7 @@ private:
     };
 
     Level& enter(size_t depth, uint32_t node);
+    void release(Buffer& content);
     void inflate(uint32_t node, Buffer& out);
     void apply_delta(const Buffer& base, Buffer& out);
 
@@ -99,4 +101,5 @@ private:
     libdeflate_decompressor* decompressor_;
     Buffer delta_;
     std::deque<Level> levels_;  // deque, because growing it keeps references valid
+    std::vector<Buffer> spare_;  // released, to use again
 };

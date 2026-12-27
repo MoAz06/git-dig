@@ -268,11 +268,11 @@ The options cost a little extra. On CPython:
 | `-E '[A-Z][a-z]+_[0-9]{3}'`, without any plain text to look for | 0.3 to 0.4 s |
 | the same with `-i` | 0.7 s |
 
-The first run needs a lot of memory: 0.9 GB for redis, 1.6 GB for git and 5.0 GB for CPython,
-which is four to five times the size of their packfiles, and up to six times with `--all`
-(6.0 GB for CPython). So before a first run git-dig compares five or six times the size of the
-packfiles with the memory that is free, and stops if that does not fit. The estimate is rough.
-`--force` skips the check.
+The first run needs the most memory: 0.6 GB for redis, 0.7 GB for git and 2.3 GB for CPython, or
+2.5 GB with `--all`. That is a bit over twice the size of their packfiles. Before a first run
+git-dig compares three times that size with the memory that is free, and stops if it does not fit.
+The estimate is rough, and too low for packfiles that are packed very tightly. `--force` skips
+the check.
 
 `test/bench.sh` measures the first run and the searches on a repository of your own:
 
@@ -321,8 +321,7 @@ git-dig is new. These things are not there yet:
   also tried on every line.
 - Windows, where it only works inside WSL, and a binary for Linux on ARM.
 - SHA-256 repositories.
-- A smaller appetite for memory during the first run. The Linux kernel has not been tried and
-  will probably not fit.
+- The Linux kernel. It has not been tried, and the first run will need a lot of memory there.
 - Speed for unusual setups: objects borrowed from another repository (alternates) are read
   through git, which is slow.
 - Partial clones as they are. You have to run `git backfill --no-sparse` first.
