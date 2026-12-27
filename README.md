@@ -166,6 +166,8 @@ A few things are different from git:
   does not match the end of a line, as it does in git.
 - On a Mac a regular expression cannot use `\w`, `\s` or `\b`. That is the same in git there, but
   git finds nothing and does not say why. Write `[[:alnum:]_]` or `[[:space:]]`.
+- On Windows only `a` to `z` are letters for `\w`, `[[:alpha:]]` and `-i`. Git can also take half of
+  an `é` for a letter there, depending on the language settings.
 - Windows PowerShell 5.1 leaves out the double quotes in an argument, for every program. Write
   `git dig '\"name\"'` there. PowerShell 7 does not need that.
 - With paths you get the commits in which the string changed in one of those files.

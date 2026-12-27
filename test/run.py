@@ -38,6 +38,8 @@ ENV = dict(
     TSAN_OPTIONS="exitcode=99",
 )
 ENV.pop("NO_COLOR", None)
+if WINDOWS:
+    ENV["LC_ALL"] = "C"  # otherwise git takes the letters from the settings of the machine
 
 work = os.path.realpath(tempfile.mkdtemp(prefix="git-dig-test-")).replace(os.sep, "/")
 # The live search and the pager need sh. Git for Windows has its own.

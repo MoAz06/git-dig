@@ -277,8 +277,11 @@ int main(int argc, char** argv) try {
     Options options = parse_arguments(argc, argv);
     if (!options.directory.empty() && chdir(options.directory.c_str()) != 0) die("cannot go to " + options.directory);
 
-    // The locale tells the regex functions which bytes make up a letter, as it does for git.
+#if !defined(_WIN32)
+    // The locale tells the regex functions which bytes make up a letter, as it does for git. Not on
+    // Windows: there it depends on the machine whether half of an é is a letter.
     if (options.search.regex || options.search.ignore_case) setlocale(LC_CTYPE, "");
+#endif
     // A mistake in a regex has to come out now, not after an index was built for nothing. In the
     // live search it may be half finished.
     std::optional<Pattern> pattern;
