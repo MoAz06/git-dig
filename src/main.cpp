@@ -12,6 +12,7 @@
 #include "live.h"
 #include "pattern.h"
 #include "search.h"
+#include "system.h"
 
 namespace {
 
@@ -96,13 +97,13 @@ long parse_number(const std::string& text, long lowest, long highest, const char
 bool color_by_default() {
     const char* no_color = getenv("NO_COLOR");  // see no-color.org
     if (no_color && *no_color) return false;
-    return isatty(STDOUT_FILENO);
+    return is_terminal(stdout);
 }
 
 Options parse_arguments(int argc, char** argv) {
     Options options;
     options.search.color = color_by_default();
-    options.search.terminal = isatty(STDOUT_FILENO);
+    options.search.terminal = is_terminal(stdout);
     options.search.threads = std::clamp<long>(std::thread::hardware_concurrency(), 1, 16);
 
     int i = 1;
@@ -192,7 +193,7 @@ Options parse_arguments(int argc, char** argv) {
 
     if (!options.show.empty() && !options.has_pattern) die("--show needs a search string as well");
     if (!options.has_pattern && !options.update && !options.rebuild && !options.live) {
-        if (!options.search.terminal || !isatty(STDIN_FILENO)) {
+        if (!options.search.terminal || !is_terminal(stdin)) {
             fputs(kUsage, stderr);
             exit(2);
         }
@@ -217,10 +218,17 @@ bool has_gnu_escapes(std::string_view regex) {
 
 // Turns a path as typed into one from the top of the repository.
 std::string path_in_repository(const std::string& prefix, const std::string& typed) {
-    if (typed.starts_with('/')) die("give paths relative to the current directory: " + typed);
+    bool absolute = typed.starts_with('/');
+#if defined(_WIN32)
+    absolute |= typed.starts_with('\\') || (typed.size() > 1 && typed[1] == ':');
+#endif
+    if (absolute) die("give paths relative to the current directory: " + typed);
 
     std::vector<std::string> parts;
     std::string path = prefix + typed + '/';
+#if defined(_WIN32)
+    std::replace(path.begin(), path.end(), '\\', '/');
+#endif
     for (size_t start = 0, slash; (slash = path.find('/', start)) != std::string::npos; start = slash + 1) {
         std::string part = path.substr(start, slash - start);
         if (part.empty() || part == ".") continue;
@@ -265,6 +273,7 @@ std::string nothing_found(const Options& options, size_t other_commits) {
 
 int main(int argc, char** argv) try {
     double started = seconds_now();
+    set_up_terminal();
     Options options = parse_arguments(argc, argv);
     if (!options.directory.empty() && chdir(options.directory.c_str()) != 0) die("cannot go to " + options.directory);
 

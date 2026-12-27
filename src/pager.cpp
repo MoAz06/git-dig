@@ -1,21 +1,17 @@
 #include "pager.h"
 
 #include <algorithm>
-#include <csignal>
-#include <cstdlib>
-#include <sys/ioctl.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include "git.h"
+#include "system.h"
 
 namespace {
 
 bool fits_on_screen(const std::string& text) {
-    winsize size{};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) != 0 || size.ws_row == 0) return true;
+    int rows = terminal_rows();
     int last_lines = 3;  // the summary and the next prompt
-    return std::count(text.begin(), text.end(), '\n') + last_lines <= size.ws_row;
+    return rows == 0 || std::count(text.begin(), text.end(), '\n') + last_lines <= rows;
 }
 
 std::string pager_of_git() {
@@ -30,14 +26,15 @@ std::string pager_of_git() {
 void print_in_pager(const std::string& text) {
     std::string command = fits_on_screen(text) ? "" : pager_of_git();
     if (!command.empty()) {
-        setenv("LESS", "FRX", 0);  // the same defaults as git: colors, and no clearing of the screen
-        setenv("LV", "-c", 0);
-        FILE* pager = popen(command.c_str(), "w");
-        signal(SIGPIPE, SIG_IGN);  // it may be closed before it has read everything
-        signal(SIGINT, SIG_IGN);   // Ctrl-C is for the pager
-        if (pager) fwrite(text.data(), 1, text.size(), pager);
-        int status = pager ? pclose(pager) : -1;
-        if (pager && !(WIFEXITED(status) && WEXITSTATUS(status) == 127)) return;  // 127: there is no such program
+        set_variable("LESS", "FRX", false);  // the same defaults as git: colors, and no clearing of the screen
+        set_variable("LV", "-c", false);
+        int ends[2];
+        open_pipe(ends);
+        pid_t pager = start_in_shell(command, ends[0]);
+        leave_signals_to_program();
+        close(ends[0]);
+        write_all(ends[1], text);
+        if (pager != -1 && wait_for(pager) != 127) return;  // 127: there is no such program
     }
     fwrite(text.data(), 1, text.size(), stdout);
 }

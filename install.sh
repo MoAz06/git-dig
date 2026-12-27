@@ -13,6 +13,10 @@ case $system in
     Linux-x86_64) release=git-dig-linux-x86_64 ;;
     Darwin-arm64) release=git-dig-macos-arm64 ;;
     Darwin-x86_64) release=git-dig-macos-x86_64 ;;
+    MINGW* | MSYS* | CYGWIN*)
+        echo "On Windows, run this in PowerShell: irm https://raw.githubusercontent.com/$repo/main/install.ps1 | iex" >&2
+        exit 1
+        ;;
     *)
         echo "There is no git-dig binary for $system yet. You can build it yourself: https://github.com/$repo" >&2
         exit 1

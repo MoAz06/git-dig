@@ -1,4 +1,6 @@
 /git-dig
+/git-dig.exe
 /git-dig-linux-*
 /git-dig-macos-*
+/git-dig-windows-*
 *.o

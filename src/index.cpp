@@ -2,19 +2,13 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <fcntl.h>
 #include <filesystem>
 #include <queue>
-#include <sys/file.h>
-#include <unistd.h>
 #include <unordered_set>
-
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#endif
 
 #include "build.h"
 #include "commit_table.h"
+#include "system.h"
 
 namespace {
 
@@ -41,10 +35,10 @@ struct StateHeader {
 // Held while the index changes, so two processes never do that at the same time.
 class Lock {
 public:
-    explicit Lock(const std::string& path) : fd_(open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666)) {
-        if (fd_ < 0 || flock(fd_, LOCK_EX) != 0) die("cannot lock " + path);
+    explicit Lock(const std::string& path) : fd_(lock_file(path)) {
+        if (fd_ < 0) die("cannot lock " + path);
     }
-    ~Lock() { close(fd_); }
+    ~Lock() { unlock_file(fd_); }
 
 private:
     int fd_;
@@ -66,22 +60,10 @@ uint64_t size_of_packs(const std::string& objects_dir) {
     return bytes;
 }
 
-// The memory that programs can still get, in bytes. 0 if the system does not say.
-uint64_t free_memory() {
-    // The tests pretend that there is less.
-    if (const char* pretended = getenv("GIT_DIG_TEST_FREE_MEMORY")) return strtoull(pretended, nullptr, 10);
-
-#if defined(__APPLE__)
-    vm_statistics64 pages;
-    mach_msg_type_number_t size = HOST_VM_INFO64_COUNT;
-    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, host_info64_t(&pages), &size) != KERN_SUCCESS) return 0;
-    return (uint64_t(pages.free_count) + pages.inactive_count) * vm_kernel_page_size;
-#else
-    std::string info;
-    if (!read_file("/proc/meminfo", info)) return 0;
-    size_t line = info.find("MemAvailable:");
-    return line == info.npos ? 0 : strtoull(info.c_str() + line + strlen("MemAvailable:"), nullptr, 10) * 1024;
-#endif
+// The tests pretend that there is less memory than there is.
+uint64_t memory_left() {
+    const char* pretended = getenv("GIT_DIG_TEST_FREE_MEMORY");
+    return pretended ? strtoull(pretended, nullptr, 10) : free_memory();
 }
 
 std::string gigabytes(uint64_t bytes) {
@@ -95,7 +77,7 @@ std::string gigabytes(uint64_t bytes) {
 // halfway takes minutes and can freeze the machine, so it is better to say no at the start.
 // `part` is the part of all commits that is new.
 void check_memory(const std::string& objects_dir, double part) {
-    uint64_t needed = part * kMemoryPerPackByte * size_of_packs(objects_dir), available = free_memory();
+    uint64_t needed = part * kMemoryPerPackByte * size_of_packs(objects_dir), available = memory_left();
     if (available == 0 || needed <= available) return;
     die("this may need " + gigabytes(needed) + " of memory and only " + gigabytes(available) +
         " is free. Add --force to try anyway");
@@ -303,7 +285,7 @@ void Index::add_new_commits(int threads, bool force) {
 // does not fit in memory is not merged.
 void Index::merge_small_segments(int threads) {
     size_t first = entries_.size() - 1;
-    uint64_t size = entries_[first].segment.file_size(), available = free_memory();
+    uint64_t size = entries_[first].segment.file_size(), available = memory_left();
     while (first > 0) {
         uint64_t previous = entries_[first - 1].segment.file_size();
         if (previous >= 2 * size || (available > 0 && kMemoryPerIndexByte * (previous + size) > available)) break;

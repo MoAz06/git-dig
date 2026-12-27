@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 [[noreturn]] void die(const std::string& message);
@@ -34,9 +35,19 @@ struct ShaHash {
 
 bool read_file(const std::string& path, std::string& contents);  // false if it cannot be read
 
-// Read-only mapping that stays open until the program exits.
+// A read-only file in memory.
 struct MappedFile {
+    MappedFile() = default;
+    MappedFile(MappedFile&& other) noexcept : data(std::exchange(other.data, nullptr)), size(std::exchange(other.size, 0)) {}
+    MappedFile& operator=(MappedFile&& other) noexcept {
+        std::swap(data, other.data);
+        std::swap(size, other.size);
+        return *this;
+    }
+    ~MappedFile() { close(); }
+
     bool open(const std::string& path);  // false if the file cannot be opened
+    void close();
 
     const uint8_t* data = nullptr;
     size_t size = 0;

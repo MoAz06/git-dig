@@ -44,8 +44,18 @@ curl -fsSL https://raw.githubusercontent.com/MoAz06/git-dig/main/install.sh | sh
 ```
 
 This puts the program, `git-dig`, in `~/.local/bin` and its manual page in
-`~/.local/share/man`. It runs on Linux with an x86-64 CPU, WSL included, and on macOS 15 or
-newer, and it needs git. Git finds the program by its name: `git dig` runs `git-dig`.
+`~/.local/share/man`. It runs on Linux with an x86-64 CPU and on macOS 15 or newer, and it needs git.
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/MoAz06/git-dig/main/install.ps1 | iex
+```
+
+This puts `git-dig.exe` in `%LOCALAPPDATA%\Programs\git-dig` and adds that folder to your PATH. It
+needs [Git for Windows](https://gitforwindows.org) and Windows 10 version 1903 or newer.
+
+Git finds the program by its name: `git dig` runs `git-dig`.
 
 To build it yourself you need a C++20 compiler and libdeflate:
 
@@ -54,6 +64,9 @@ sudo apt install g++ make libdeflate-dev     # on a Mac: brew install libdeflate
 make
 sudo make install
 ```
+
+The program for Windows is built on Linux too, the commands are in
+[test.yml](.github/workflows/test.yml).
 
 ## Usage
 
@@ -153,6 +166,8 @@ A few things are different from git:
   does not match the end of a line, as it does in git.
 - On a Mac a regular expression cannot use `\w`, `\s` or `\b`. That is the same in git there, but
   git finds nothing and does not say why. Write `[[:alnum:]_]` or `[[:space:]]`.
+- Windows PowerShell 5.1 leaves out the double quotes in an argument, for every program. Write
+  `git dig '\"name\"'` there. PowerShell 7 does not need that.
 - With paths you get the commits in which the string changed in one of those files.
   `git log -S<string> -- <path>` can give a slightly different list, for two reasons. Git
   leaves out side branches that made no difference to those paths in the end, unless you add
@@ -249,6 +264,10 @@ Measured on a laptop with a Ryzen 9 8940HX (16 cores) under WSL2, with git 2.53.
 up to 16 threads by default. The times are for the whole command, from start to finish, with
 the files already in the file cache. With one thread (`-j 1`) a search in CPython takes 0.03 s.
 
+On Windows itself, on the same laptop, the first run took 1.3 s for redis and 10 s for CPython, a
+search 0.09 s and 0.16 s, and `git log -S` 4 s and 44 s. Starting a program takes longer there, and
+every search starts git once to ask for new commits.
+
 On a Mac it has only been timed on the test machines of GitHub, a virtual M1 with three cores and
 7 GB of memory. For CPython the first run took 24 s and 34 s there, a search 0.07 s and 0.08 s, and
 `git log -S` 38 s and 47 s.
@@ -319,7 +338,8 @@ git-dig is new. These things are not there yet:
 - Strings that span more than one line.
 - Speed for a regular expression without plain text in it. Alternatives such as `foo|bar` are
   also tried on every line.
-- Windows, where it only works inside WSL, and a binary for Linux on ARM.
+- `git dig --help` on Windows, where git looks for a web page. `git dig -h` does work there.
+- A binary for Linux on ARM.
 - SHA-256 repositories.
 - The Linux kernel. It has not been tried, and the first run will need a lot of memory there.
 - Speed for unusual setups: objects borrowed from another repository (alternates) are read
@@ -329,10 +349,10 @@ git-dig is new. These things are not there yet:
 - Cleaning up. Commits that left the history, after a rebase for example, stay in the index
   until you run `git dig --rebuild`.
 
-The tests pass with git 2.34, 2.43, 2.53 and 2.98, and on a Mac with 2.56 and with the 2.39 that
-comes from Apple. The three repositories above were compared with git 2.53 and 2.98, the
-searches with `-i`, `-E` and `--all` only with 2.53. If
-another git prints its log differently, git-dig stops with an error and does not guess. Of the
+The tests pass with git 2.34, 2.43, 2.53 and 2.98, on a Mac with 2.56 and with the 2.39 that
+comes from Apple, and on Windows with 2.55. The three repositories above were compared with git
+2.53 and 2.98, the searches with `-i`, `-E` and `--all` only with 2.53. If another git prints its
+log differently, git-dig stops with an error and does not guess. Of the
 partial clones only one without file contents (`--filter=blob:none`) was tried on a real
 repository, redis.
 

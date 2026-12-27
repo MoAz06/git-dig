@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <fnmatch.h>
 #include <iterator>
 #include <mutex>
 #include <tuple>
@@ -10,6 +9,7 @@
 #include "origin.h"
 #include "output.h"
 #include "pager.h"
+#include "system.h"
 
 namespace {
 
@@ -122,7 +122,7 @@ private:
             if (wanted.empty()) return true;  // the top of the repository
             // The file itself or something in the directory. Otherwise it may be a pattern like *.c
             bool inside = path.starts_with(wanted) && (path.size() == wanted.size() || path[wanted.size()] == '/');
-            if (inside || fnmatch(wanted.c_str(), std::string(path).c_str(), 0) == 0) return true;
+            if (inside || matches_glob(wanted, std::string(path))) return true;
         }
         return false;
     }

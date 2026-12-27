@@ -1,0 +1,4 @@
+This is compat/regex of git 2.55, unchanged. Git has it from gawk, and gawk from the GNU C Library.
+Windows has no regcomp and regexec, and with these git-dig finds what git finds there.
+
+License: LGPL 2.1 or later, the text is in ../../THIRD-PARTY-LICENSES.

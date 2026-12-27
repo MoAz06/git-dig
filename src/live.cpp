@@ -1,57 +1,18 @@
 #include "live.h"
 
 #include <algorithm>
-#include <cerrno>
-#include <csignal>
 #include <cstdlib>
-#include <filesystem>
-#include <spawn.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
-#if defined(__APPLE__)
-#include <mach-o/dyld.h>
-#endif
-
 #include "git.h"
-
-extern char** environ;
+#include "system.h"
 
 namespace {
 
 constexpr size_t kContext = 3;  // lines to show before and after a line with the pattern
 constexpr int kOldestFzf = 25;  // fzf 0.25 has --disabled, which keeps fzf from filtering the list itself
 
-// The file this program was started from.
-std::string own_path() {
-    std::error_code error;
-#if defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);  // only says how long the path is
-    std::string path(size, '\0');
-    _NSGetExecutablePath(path.data(), &size);
-    path = std::filesystem::canonical(path.c_str(), error).string();
-#else
-    std::string path = std::filesystem::read_symlink("/proc/self/exe", error).string();
-#endif
-    if (error) die("cannot find out where git-dig itself is");
-    return path;
-}
-
-// Says that there is no fzf, and how to get it on this system.
-std::string no_fzf() {
-    std::string advice = "see https://github.com/junegunn/fzf";
-#if defined(__APPLE__)
-    advice = "install it with: brew install fzf";
-#else
-    constexpr const char* kInstallers[][2] = {{"/usr/bin/apt", "sudo apt install fzf"},
-                                              {"/usr/bin/dnf", "sudo dnf install fzf"},
-                                              {"/usr/bin/pacman", "sudo pacman -S fzf"}};
-    for (const auto& [program, command] : kInstallers)
-        if (access(program, X_OK) == 0) advice = std::string("install it with: ") + command;
-#endif
-    return "the live search needs fzf, " + advice;
-}
+std::string no_fzf() { return "the live search needs fzf, " + how_to_install_fzf(); }
 
 // For use in a shell command.
 std::string quoted(const std::string& text) {
@@ -126,22 +87,29 @@ void print_line(std::string_view text, const Pattern* marked = nullptr) {
 }  // namespace
 
 std::string problem_with_fzf() {
+    int ends[2];
+    open_pipe(ends);
+    pid_t fzf = start_program({"fzf", "--version"}, -1, ends[1], true);
+    close(ends[1]);
+    FILE* out = fdopen(ends[0], "rb");
     char version[64] = "";
-    FILE* fzf = popen("fzf --version 2> /dev/null", "r");
-    if (!fzf || !fgets(version, sizeof version, fzf)) version[0] = '\0';
-    int status = fzf ? pclose(fzf) : -1;
-    // 127 is what the shell says when it cannot find a command.
-    if (!fzf || !WIFEXITED(status) || WEXITSTATUS(status) == 127) return no_fzf();
+    if (!fgets(version, sizeof version, out)) version[0] = '\0';
+    fclose(out);
+    if (fzf == -1) return no_fzf();
+    wait_for(fzf);
 
     // It prints something like "0.67.0 (debian)". If it ever prints something else, just try.
     int major = 0, minor = 0;
     if (sscanf(version, "%d.%d", &major, &minor) != 2 || major > 0 || minor >= kOldestFzf) return "";
-    version[strcspn(version, " \n")] = '\0';
+    version[strcspn(version, " \r\n")] = '\0';
     return "the live search needs fzf 0." + std::to_string(kOldestFzf) + " or newer, this is fzf " + version;
 }
 
 int live_search(const SearchOptions& options, bool all, bool shallow) {
-    std::string git_dig = quoted(own_path());
+    const std::string program = own_path(), shell = find_shell();
+    if (program.empty()) die("cannot find out where git-dig itself is");
+    if (shell.empty()) die("the live search needs the sh that comes with Git for Windows");
+    std::string git_dig = quoted(program);
 
     // What to look for has to be the same in the list, below it and in the pager.
     std::string matching = std::string(options.ignore_case ? " -i" : "") + (options.regex ? " -E" : "");
@@ -164,8 +132,8 @@ int live_search(const SearchOptions& options, bool all, bool shallow) {
     if (shallow) header += "\nshallow clone: its oldest commits seem to add everything older";
     std::string with_a_commit = "[ -z {1} ] || [ -z {q} ] || ";
 
-    setenv("FZF_DEFAULT_COMMAND", search(quoted(options.pattern)).c_str(), 1);  // fills the list at the start
-    setenv("SHELL", "/bin/sh", 1);  // fzf runs these commands with $SHELL, and they are written for sh
+    set_variable("FZF_DEFAULT_COMMAND", search(quoted(options.pattern)));  // fills the list at the start
+    set_variable("SHELL", shell);  // fzf runs these commands with $SHELL, and they are written for sh
     std::vector<std::string> arguments = {
         "fzf", "--ansi", "--disabled", "--layout=reverse",
         "--prompt", "history> ",
@@ -176,18 +144,10 @@ int live_search(const SearchOptions& options, bool all, bool shallow) {
         "--preview", with_a_commit + git_dig + " --color" + matching + " --show {1} -e {q}",
         "--preview-window", "down:60%:wrap",
     };
-    std::vector<char*> argv;
-    for (std::string& argument : arguments) argv.push_back(argument.data());
-    argv.push_back(nullptr);
-
-    pid_t pid;
-    bool started = posix_spawnp(&pid, "fzf", nullptr, nullptr, argv.data(), environ) == 0;
-    // Ctrl-C in the pager must not end us while fzf still owns the terminal.
-    signal(SIGINT, SIG_IGN);
-    int status = 0;
-    while (started && waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    int code = !started ? 127 : WIFEXITED(status) ? WEXITSTATUS(status) : 2;
-    if (code == 127) die(no_fzf());
+    pid_t fzf = start_program(arguments);
+    leave_signals_to_program();  // Ctrl-C in the pager must not end us while fzf still owns the terminal
+    if (fzf == -1) die(no_fzf());
+    int code = wait_for(fzf);
     // fzf says 1 when nothing was chosen and 130 when you leave with esc. Neither is a failure here.
     return code == 1 || code == 130 ? 0 : code;
 }
@@ -243,7 +203,7 @@ int show_commit(const std::string& commit, const Pattern& pattern, const SearchO
     char* line = nullptr;
     size_t capacity = 0;
     bool found = false;  // git prints nothing at all for a commit that leaves the pattern alone
-    for (ssize_t length; (length = getline(&line, &capacity, git.out())) > 0;) {
+    for (ssize_t length; (length = read_until('\n', &line, &capacity, git.out())) > 0;) {
         found = true;
         std::string_view text(line, length);
         std::string plain = without_colors(text);

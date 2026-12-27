@@ -59,3 +59,43 @@ jobs:
         with:
           name: ${{ matrix.release }}
           path: git-dig-*.tar.gz*
+
+  # The program for Windows is made on Linux, so the same compiler makes it every time.
+  build-for-windows:
+    name: build for Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
+      - run: |
+          cd "$RUNNER_TEMP"
+          git clone -q --depth 1 --branch v1.27 https://github.com/ebiggers/libdeflate source
+          cmake -S source -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/libdeflate" \
+              -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc-posix \
+              -DCMAKE_C_FLAGS=-Wa,-muse-unaligned-vector-move \
+              -DLIBDEFLATE_BUILD_SHARED_LIB=OFF -DLIBDEFLATE_BUILD_GZIP=OFF
+          cmake --build build --target install
+      - run: make -j4 release CXX=x86_64-w64-mingw32-g++-posix LIBDEFLATE="$RUNNER_TEMP/libdeflate"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: git-dig-*.zip*
+
+  windows:
+    name: Windows
+    needs: build-for-windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x86_64
+      # Windows PowerShell is what everybody has. The newer one cannot download from a file.
+      - shell: powershell
+        run: |
+          $env:GIT_DIG_URL = "file:///$PWD/git-dig-windows-x86_64.zip"
+          ./install.ps1
+          git dig --version
+          python test/run.py "$env:LOCALAPPDATA\Programs\git-dig\git-dig.exe" 50

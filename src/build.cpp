@@ -12,6 +12,7 @@
 #endif
 
 #include "pack.h"
+#include "system.h"
 
 namespace {
 
@@ -63,7 +64,7 @@ public:
 
     // The field is valid until the next call.
     bool next(std::string_view& field) {
-        ssize_t length = getdelim(&field_, &capacity_, '\0', in_);
+        ssize_t length = read_until('\0', &field_, &capacity_, in_);
         if (length <= 0) return false;
         if (field_[length - 1] == '\0') length--;
         field = {field_, size_t(length)};
@@ -389,7 +390,7 @@ private:
         Buffer content;
         for (uint32_t file : left) {
             // <sha> blob <size>
-            ssize_t length = getline(&header, &capacity, git.out());
+            ssize_t length = read_until('\n', &header, &capacity, git.out());
             const char* type = length > 41 ? header + 41 : "";
             if (strncmp(type, "blob ", 5) != 0)
                 die(partial_ ? std::string(kPartialClone) : "git cannot read file " + to_hex(files_[file].sha));

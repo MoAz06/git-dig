@@ -3,17 +3,16 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+
+#include "system.h"
 
 void die(const std::string& message) {
     // Threads can fail at the same moment, all for the same reason. The first one gets to say it.
     static std::atomic_flag failed;
-    if (failed.test_and_set()) for (;;) pause();
+    if (failed.test_and_set()) sleep_forever();
 
     fprintf(stderr, "git-dig: %s\n", message.c_str());
+    restore_terminal();
     _Exit(2);  // not exit(), other threads may still be running
 }
 
@@ -57,22 +56,14 @@ bool read_file(const std::string& path, std::string& contents) {
 }
 
 bool MappedFile::open(const std::string& path) {
-    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
+    close();
+    return map_file(path, data, size);
+}
 
-    struct stat info;
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
-        close(fd);
-        return false;
-    }
-    size = info.st_size;
-    if (size > 0) {  // an empty file cannot be mapped
-        void* p = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-        if (p == MAP_FAILED) die("cannot map " + path);
-        data = static_cast<const uint8_t*>(p);
-    }
-    close(fd);
-    return true;
+void MappedFile::close() {
+    if (data) unmap_file(data, size);
+    data = nullptr;
+    size = 0;
 }
 
 FileWriter::FileWriter(const std::string& path) : path_(path), temporary_(path + ".tmp") {
@@ -91,10 +82,10 @@ void FileWriter::pad_to(uint64_t position) {
 }
 
 void FileWriter::finish() {
-    // Without the fsync a power cut could leave a file that has its name but not its contents.
-    bool ok = fflush(file_) == 0 && fsync(fileno(file_)) == 0;
+    // Without this a power cut could leave a file that has its name but not its contents.
+    bool ok = flush_to_disk(file_);
     ok = fclose(file_) == 0 && ok;
-    if (!ok || rename(temporary_.c_str(), path_.c_str()) != 0) fail();
+    if (!ok || !replace_file(temporary_, path_)) fail();
 }
 
 void FileWriter::fail() {

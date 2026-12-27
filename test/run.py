@@ -3,22 +3,23 @@
 usage: test/run.py <git-dig> [damaged files per kind]
 """
 import datetime
-import fcntl
 import fnmatch
 import json
 import os
-import pty
+import pathlib
+import posixpath
 import queue
 import random
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
-import termios
-import threading
 from concurrent.futures import ThreadPoolExecutor
+
+import terminal
+
+WINDOWS = sys.platform == "win32"
 
 GIT_DIG = os.path.abspath(sys.argv[1])
 ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 300
@@ -38,7 +39,9 @@ ENV = dict(
 )
 ENV.pop("NO_COLOR", None)
 
-work = tempfile.mkdtemp(prefix="git-dig-test-")
+work = os.path.realpath(tempfile.mkdtemp(prefix="git-dig-test-")).replace(os.sep, "/")
+# The live search and the pager need sh. Git for Windows has its own.
+SHELL = subprocess.check_output(["git", "--exec-path"]).decode().strip() + "/../../../usr/bin/sh.exe" if WINDOWS else "/bin/sh"
 GIT_VERSION = tuple(int(n) for n in re.findall(r"\d+", subprocess.check_output(["git", "--version"]).decode())[:2])
 
 
@@ -53,22 +56,18 @@ def dig(repo, *args, **env):
 
 def on_terminal(repo, *args, rows=1000, **env):
     """Runs git-dig on a terminal with this many lines. Gives its exit status and what appeared there."""
-    terminal, end = pty.openpty()
-    fcntl.ioctl(end, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 100, 0, 0))
-    run = subprocess.Popen([GIT_DIG, "-C", repo, *args], env=dict(ENV, **env), stdin=end, stdout=end, stderr=end, start_new_session=True)
+    status, seen = terminal.run([GIT_DIG, "-C", repo, *args], dict(ENV, **env), rows)
+    return status, seen.decode(errors="replace")
 
-    # A Mac throws away what was not read yet when this end is closed. So it stays open, and a zero byte comes last.
-    def mark_the_end():
-        run.wait()
-        os.write(end, b"\0")
 
-    threading.Thread(target=mark_the_end).start()
-    seen = b""
-    while not seen.endswith(b"\0"):
-        seen += os.read(terminal, 65536)
-    os.close(end)
-    os.close(terminal)
-    return run.wait(), seen[:-1].decode(errors="replace").replace("\r\n", "\n")
+def remove(path):
+    """Git makes its files read-only, and then Windows does not remove them."""
+    os.chmod(path, 0o666)
+    os.remove(path)
+
+
+def remove_folder(path):
+    shutil.rmtree(path, onerror=lambda _, name, error: remove(name))
 
 
 def fail(message):
@@ -84,6 +83,11 @@ def ok(message):
 def expect(name, run, code, message=b""):
     if run.returncode != code or message not in run.stdout + run.stderr:
         fail(f"{name}: exit {run.returncode}\n{run.stderr.decode(errors='replace')[-2000:]}")
+
+
+def url_of(repo):
+    """Given a path git clone would copy everything."""
+    return pathlib.Path(repo).as_uri()
 
 
 def in_parallel(work, items):
@@ -125,7 +129,8 @@ def commit(repo, files, message="change", **env):
 
 
 STRINGS = ["needle", "last needle", "aa", "a", "abc", "cab", "z", "zneedle", "yneedle", "needle3", "item 19",
-           "Subproject commit", "1212", "\r", "side", "nothing here", "x" * 100000, "-n", "--help"]
+           "Subproject commit", "1212", "\r", "side", "nothing here", "-n", "--help",
+           "x" * (30000 if WINDOWS else 100000)]  # Windows has a limit for all arguments together
 # With -i git itself takes minutes to look for a string as long as that one.
 OTHER_CASE = [string.upper() for string in STRINGS if len(string) < 1000] + ["Needle", "aB", "SubProject"]
 
@@ -242,7 +247,7 @@ def other_layouts(repo):
 
     git(work, "clone", "-q", "--bare", repo, "bare.git")
     same_as_git(work + "/bare.git", STRINGS, "in a bare clone")
-    git(work, "clone", "-q", "--depth", "3", "file://" + repo, "shallow")
+    git(work, "clone", "-q", "--depth", "3", url_of(repo), "shallow")
     same_as_git(work + "/shallow", STRINGS, "in a shallow clone")
     shallow_note(work + "/shallow", repo)
     git(work + "/shallow", "fetch", "-q", "--deepen", "4")
@@ -304,7 +309,7 @@ def partial_clones(repo):
     git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
     for kind in "blob:none", "tree:0":
         clone = work + "/partial-" + kind[:4]
-        git(work, "clone", "-q", "--filter=" + kind, "file://" + repo, clone)
+        git(work, "clone", "-q", "--filter=" + kind, url_of(repo), clone)
 
         def missing():
             objects = git(clone, "rev-list", "--objects", "--missing=print", "HEAD", GIT_NO_LAZY_FETCH="1")
@@ -518,7 +523,8 @@ def limited_to_paths(repo):
     """With paths git-dig shows the commits for which git log -S names a file in one of them."""
     os.makedirs(repo + "/d1/deep", exist_ok=True)
     cases = [(".", ["d0"]), (".", ["d1/deep/f1.c"]), (".", ["*.txt"]), (".", ["d0/f0.c", "d1/f2.txt"]),
-             ("d1", ["."]), ("d1", ["deep", "../d0/f1.txt"]), ("d1/deep", ["../.."]), (".", ["nothing"]), (".", ["d1/f"])]
+             ("d1", ["."]), ("d1", ["deep", "../d0/f1.txt"]), ("d1/deep", ["../.."]), (".", ["nothing"]), (".", ["d1/f"]),
+             (".", ["d?/f[12].c"]), (".", ["d[!0]*[0-1].*t"]), ("d1", ["*p/f*c", "[]x]*"])]
     for string in "w1", "w22 w", " ":
         commits = []
         for field in git(repo, "log", "-S" + string, "--raw", "-z", "--no-abbrev", "--format=C%H").split(b"\0"):
@@ -529,7 +535,7 @@ def limited_to_paths(repo):
                 commits[-1][1].append(field)
 
         for folder, paths in cases:
-            patterns = [os.path.normpath(os.path.join(folder, path)) for path in paths]
+            patterns = [posixpath.normpath(posixpath.join(folder, path)) for path in paths]
 
             def wanted(name):
                 return any(p == "." or name == p or name.startswith(p + "/") or fnmatch.fnmatchcase(name, p)
@@ -538,6 +544,8 @@ def limited_to_paths(repo):
             expected = [sha for sha, names in commits if any(wanted(name) for name in names)]
             if found(os.path.join(repo, folder), string, paths=paths) != expected:
                 fail(f"{string!r} limited to {paths} in {folder}: not the {len(expected)} commits git names")
+            if WINDOWS and found(os.path.join(repo, folder), string, paths=[path.replace("/", "\\") for path in paths]) != expected:
+                fail(f"{string!r} limited to {paths} in {folder}: something else with backslashes")
 
 
 def readable_output(repo):
@@ -661,10 +669,7 @@ def easy_to_read(repo):
     code, seen = on_terminal(repo, PATH=tools + os.pathsep + ENV["PATH"], SEEN=seen_by_fzf)
     if code != 0 or not os.path.exists(seen_by_fzf):
         fail(f"git dig on its own does not start the live search:\n{seen}")
-    only_git = work + "/git and nothing else"
-    os.mkdir(only_git)
-    os.symlink(shutil.which("git"), only_git + "/git")
-    code, seen = on_terminal(repo, PATH=only_git)
+    code, seen = on_terminal(repo, PATH=only_git())
     if code != 2 or "git dig --first 'parse_config('" not in seen or "the live search needs fzf, " not in seen:
         fail(f"git dig on its own without fzf exits with {code} and prints:\n{seen}")
 
@@ -816,11 +821,40 @@ def shows_a_commit(repo):
     return full
 
 
+def compile_fzf(tools):
+    """The same stand-in for Windows, where a script cannot be a program. Every Windows has this compiler."""
+    with open(tools + "/fzf.cs", "w") as f:
+        f.write('''
+            using System; using System.IO;
+            static class Fzf {
+                static string Get(string name) { return Environment.GetEnvironmentVariable(name); }
+                static int Main(string[] arguments) {
+                    if (arguments[0] == "--version") { Console.WriteLine(Get("FZF_VERSION") ?? "0.67.0 (test)"); return 0; }
+                    File.WriteAllText(Get("SEEN"), string.Join("\\n", arguments) + "\\n" + Get("FZF_DEFAULT_COMMAND") + "\\n" + Get("SHELL") + "\\n");
+                    return int.Parse(Get("FZF_SAYS") ?? "0");
+                }
+            }''')
+    compiler = os.environ["SYSTEMROOT"] + r"\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    subprocess.run([compiler, "/nologo", "/out:fzf.exe", "fzf.cs"], cwd=tools, check=True)
+
+
+def only_git():
+    """A folder for the PATH with git and without fzf."""
+    if WINDOWS:
+        return os.path.dirname(shutil.which("git"))
+    folder = tempfile.mkdtemp(prefix="only git ", dir=work)
+    os.symlink(shutil.which("git"), folder + "/git")
+    return folder
+
+
 def make_tool_box():
     """A folder with git-dig and a stand-in for fzf. The commands of the live search go through a shell, so its name is hard."""
     tools = work + "/it's a tool box"
     os.mkdir(tools)
-    shutil.copy(GIT_DIG, tools + "/git-dig")
+    shutil.copy(GIT_DIG, tools)
+    if WINDOWS:
+        compile_fzf(tools)
+        return tools
     with open(tools + "/fzf", "w") as f:
         f.write('#!/bin/sh\n'
                 '[ "$1" = --version ] && { echo "${FZF_VERSION-0.67.0 (test)}"; exit; }\n'
@@ -835,13 +869,14 @@ def live_search(repo, commit):
     env = dict(ENV, PATH=tools + os.pathsep + ENV["PATH"], SEEN=seen, SHELL="/bin/another-shell")
 
     def live(*args, where=repo, **more):
-        return subprocess.run([tools + "/git-dig", "-C", where, "--live", *args], env=dict(env, **more), capture_output=True)
+        program = os.path.join(tools, os.path.basename(GIT_DIG))
+        return subprocess.run([program, "-C", where, "--live", *args], env=dict(env, **more), capture_output=True)
 
     def shell(command, commit="", typed=""):
         # fzf puts these two in the command between single quotes
         for name, value in ("{1}", commit), ("{q}", typed):
             command = command.replace(name, "'" + value.replace("'", "'\\''") + "'")
-        run = subprocess.run(["sh", "-c", command], cwd=repo, env=env, capture_output=True)
+        run = subprocess.run([SHELL, "-c", command], cwd=repo, env=env, capture_output=True)
         return (run.stdout + run.stderr).decode()
 
     expect("live search", live("hel", "--", "it's not there", "src"), 0)
@@ -858,7 +893,7 @@ def live_search(repo, commit):
         fail(f"the live search lists:\n{shell(reload, typed='hello')}\ninstead of:\n{in_src}")
     if option.get("--query") != "hel" or shell(at_start) != dig(repo, "--oneline", "--color", "hel", "--", "src").stdout.decode():
         fail("the live search does not start with the string it was given")
-    if shell_of_fzf != "/bin/sh":
+    if not os.path.samefile(shell_of_fzf, SHELL):
         fail("fzf would run the commands with " + shell_of_fzf)
     for typed in "it's", "", "$(echo hello)", "hello'; echo 'hello":
         if shell(reload, typed=typed):
@@ -910,16 +945,13 @@ def live_search(repo, commit):
     with open(seen) as f:
         if "shallow" in f.read():
             fail("the live search calls a full clone shallow")
-    git(work, "clone", "-q", "--depth", "1", "file://" + repo, "shallow-output")
+    git(work, "clone", "-q", "--depth", "1", url_of(repo), "shallow-output")
     expect("live search in a shallow clone", live(where=work + "/shallow-output"), 0)
     with open(seen) as f:
         if "\nshallow clone: its oldest commits seem to add everything older\n" not in f.read():
             fail("the live search does not say that the clone is shallow")
 
-    only_git = work + "/only git"
-    os.mkdir(only_git)
-    os.symlink(shutil.which("git"), only_git + "/git")
-    expect("live search without fzf", live(PATH=only_git), 2, b"needs fzf")
+    expect("live search without fzf", live(PATH=only_git()), 2, b"needs fzf")
     expect("live search with a path outside", live("hello", "--", "../x"), 2, b"outside the repository")
 
 
@@ -999,7 +1031,7 @@ def write_files(folder, files, broken, rng):
     for name, data in files.items():
         path = os.path.join(folder, name)
         if os.path.exists(path):
-            os.remove(path)  # git makes its packs read-only
+            remove(path)
         with open(path, "wb") as f:
             f.write(damage(data, rng) if name == broken else data)
 
@@ -1032,7 +1064,7 @@ def damaged_files(repo):
         rng = random.Random(seed)
         copy = copies.get()
         broken = rng.choice(sorted(good_index))
-        shutil.rmtree(copy + "/.git/dig")
+        remove_folder(copy + "/.git/dig")
         os.mkdir(copy + "/.git/dig")
         write_files(copy + "/.git/dig", good_index, broken, rng)
         options = rng.choice([["--hashes"], [], ["-n", "3", "--reverse"], ["--update"], ["--removed"], ["--all", "--json"]])
@@ -1122,4 +1154,4 @@ with ThreadPoolExecutor() as pool:
     parts = odd_repository, random_repository, linear_repository, readable_repository, letters_repository
     for part in [pool.submit(part) for part in parts]:
         part.result()
-shutil.rmtree(work)
+remove_folder(work)

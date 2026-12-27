@@ -1,48 +1,18 @@
 #include "git.h"
 
-#include <cerrno>
-#include <csignal>
 #include <cstdlib>
-#include <fcntl.h>
 #include <mutex>
-#include <spawn.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
-extern char** environ;
+#include "system.h"
 
 namespace {
-
-// A pipe that the programs we start do not inherit.
-void open_pipe(int (&ends)[2]) {
-    if (pipe(ends) != 0) die("cannot create a pipe");
-    for (int end : ends) fcntl(end, F_SETFD, FD_CLOEXEC);
-}
-
-void write_all(int fd, const std::string& data) {
-    // Git may stop before it has read everything. That should not kill us with SIGPIPE.
-#if defined(F_SETNOSIGPIPE)
-    fcntl(fd, F_SETNOSIGPIPE, 1);  // macOS sends the signal to the process, not to this thread
-#endif
-    sigset_t pipe_signal;
-    sigemptyset(&pipe_signal);
-    sigaddset(&pipe_signal, SIGPIPE);
-    pthread_sigmask(SIG_BLOCK, &pipe_signal, nullptr);
-
-    for (size_t done = 0; done < data.size();) {
-        ssize_t n = write(fd, data.data() + done, data.size() - done);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) break;
-        done += n;
-    }
-    close(fd);
-}
 
 std::vector<std::string> read_lines(FILE* in) {
     std::vector<std::string> lines;
     char* line = nullptr;
     size_t capacity = 0;
-    for (ssize_t length; (length = getline(&line, &capacity, in)) > 0;) {
+    for (ssize_t length; (length = read_until('\n', &line, &capacity, in)) > 0;) {
         if (line[length - 1] == '\n') length--;
         lines.emplace_back(line, length);
     }
@@ -71,31 +41,15 @@ Git::Git(const std::vector<std::string>& arguments, std::string input, int flags
     open_pipe(to_git);
     open_pipe(from_git);
 
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, to_git[0], STDIN_FILENO);
-    posix_spawn_file_actions_adddup2(&actions, from_git[1], STDOUT_FILENO);
-    if (flags & kQuiet) posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-
-    std::vector<char*> argv = {const_cast<char*>("git")};
-    for (auto& argument : arguments) argv.push_back(const_cast<char*>(argument.c_str()));
-    argv.push_back(nullptr);
-
-    // Ours goes first, so it wins from a value that is set already.
-    char no_fetch[] = "GIT_NO_LAZY_FETCH=1";
-    std::vector<char*> variables;
-    if (flags & kNoFetch) variables.push_back(no_fetch);
-    for (char** variable = environ; *variable; variable++) variables.push_back(*variable);
-    variables.push_back(nullptr);
-
-    if (posix_spawnp(&pid_, "git", &actions, nullptr, argv.data(), variables.data()) != 0)
-        die("cannot run git, is it installed?");
+    std::vector<std::string> command = {"git"};
+    command.insert(command.end(), arguments.begin(), arguments.end());
+    pid_ = start_program(command, to_git[0], from_git[1], flags & kQuiet, flags & kNoFetch ? "GIT_NO_LAZY_FETCH=1" : nullptr);
+    if (pid_ == -1) die("cannot run git, is it installed?");
     lock.unlock();
-    posix_spawn_file_actions_destroy(&actions);
 
     close(to_git[0]);
     close(from_git[1]);
-    out_ = fdopen(from_git[0], "r");
+    out_ = fdopen(from_git[0], "rb");
 
     // Writing happens on its own thread, so a full pipe in one direction cannot block the other.
     if (input.empty()) {
@@ -108,14 +62,10 @@ Git::Git(const std::vector<std::string>& arguments, std::string input, int flags
 Git::~Git() { wait(); }
 
 int Git::wait() {
-    if (pid_ < 0) return 0;
+    if (pid_ == -1) return 0;
     fclose(out_);
     if (writer_.joinable()) writer_.join();
-
-    int status = 0;
-    while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {}
-    pid_ = -1;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+    return wait_for(std::exchange(pid_, -1));
 }
 
 Repository find_repository(bool all) {
