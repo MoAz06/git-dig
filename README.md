@@ -352,11 +352,10 @@ git-dig is new. These things are not there yet:
   until you run `git dig --rebuild`.
 
 The tests pass with git 2.34, 2.43, 2.53 and 2.98, on a Mac with 2.56 and with the 2.39 that
-comes from Apple, and on Windows with 2.55. The three repositories above were compared with git
-2.53 and 2.98, the searches with `-i`, `-E` and `--all` only with 2.53. If another git prints its
-log differently, git-dig stops with an error and does not guess. Of the
-partial clones only one without file contents (`--filter=blob:none`) was tried on a real
-repository, redis.
+comes from Apple, and on Windows with 2.55 and 2.56. The three repositories above were compared
+with git 2.53 and 2.98, the searches with `-i`, `-E` and `--all` only with 2.53. If another git
+prints its log differently, git-dig stops with an error and does not guess. Of the partial clones
+only one without file contents (`--filter=blob:none`) was tried on a real repository, redis.
 
 The live search has only been run with fzf 0.67 and 0.76, and with 0.77 on Windows. It asks for 0.25
 because, going by fzf's changelog, that is the version that brought the `--disabled` option it uses.
@@ -368,5 +367,6 @@ is no checksum, so it can still give a wrong answer. `git dig --rebuild` fixes t
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The binaries in the releases also contain libdeflate, and the one
-for Linux parts of glibc and GCC. Those licenses are in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).
+MIT, see [LICENSE](LICENSE). The binaries in the releases also contain libdeflate, the one for Linux
+parts of glibc and GCC, and the one for Windows parts of MinGW-w64 and GCC and the regular
+expressions of git (LGPL). Those licenses are in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).
