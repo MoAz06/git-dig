@@ -201,7 +201,6 @@ uint64_t free_memory() {
 std::string own_path() {
     std::string path(32768, '\0');
     path.resize(GetModuleFileNameA(nullptr, path.data(), path.size()));
-    std::replace(path.begin(), path.end(), '\\', '/');  // easier for a shell
     return path;
 }
 

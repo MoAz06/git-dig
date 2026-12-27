@@ -865,7 +865,7 @@ def make_tool_box():
     return tools
 
 
-def live_search(repo, commit):
+def live_search(repo, full):
     """Checks the commands that the live search hands to fzf."""
     seen = work + "/fzf-arguments"
     env = dict(ENV, PATH=tools + os.pathsep + ENV["PATH"], SEEN=seen, SHELL="/bin/another-shell")
@@ -874,11 +874,11 @@ def live_search(repo, commit):
         program = os.path.join(tools, os.path.basename(GIT_DIG))
         return subprocess.run([program, "-C", where, "--live", *args], env=dict(env, **more), capture_output=True)
 
-    def shell(command, commit="", typed=""):
+    def shell(command, sha="", typed=""):
         # fzf puts these two in the command between single quotes
-        for name, value in ("{1}", commit), ("{q}", typed):
+        for name, value in ("{1}", sha), ("{q}", typed):
             command = command.replace(name, "'" + value.replace("'", "'\\''") + "'")
-        run = subprocess.run([SHELL, "-c", command], cwd=repo, env=env, capture_output=True)
+        run = subprocess.run([shell_of_fzf, "-c", command], cwd=repo, env=dict(env, SHELL=shell_of_fzf), capture_output=True)
         return (run.stdout + run.stderr).decode()
 
     expect("live search", live("hel", "--", "it's not there", "src"), 0)
@@ -895,7 +895,8 @@ def live_search(repo, commit):
         fail(f"the live search lists:\n{shell(reload, typed='hello')}\ninstead of:\n{in_src}")
     if option.get("--query") != "hel" or shell(at_start) != dig(repo, "--oneline", "--color", "hel", "--", "src").stdout.decode():
         fail("the live search does not start with the string it was given")
-    if not os.path.samefile(shell_of_fzf, SHELL):
+    # On Windows git-dig runs the commands itself.
+    if not os.path.samefile(shell_of_fzf, tools + "/git-dig.exe" if WINDOWS else SHELL):
         fail("fzf would run the commands with " + shell_of_fzf)
     for typed in "it's", "", "$(echo hello)", "hello'; echo 'hello":
         if shell(reload, typed=typed):
@@ -914,9 +915,9 @@ def live_search(repo, commit):
     listed, below, opened = commands_with(*options)
     if shell(listed, typed="HEL+O") != dig(repo, "--oneline", "--color", *options, "HEL+O").stdout.decode():
         fail("the live search does not pass on " + " ".join(options))
-    if shell(below, commit[:12], "HEL+O") != dig(repo, "--show", commit, "--color", "-iE", "HEL+O").stdout.decode():
+    if shell(below, full[:12], "HEL+O") != dig(repo, "--show", full, "--color", "-iE", "HEL+O").stdout.decode():
         fail("below the list the live search looks for something else")
-    if "says hello" not in shell(opened, commit[:12], "HEL+O"):
+    if "says hello" not in shell(opened, full[:12], "HEL+O"):
         fail("enter in the live search looks for something else")
     if "not valid" not in shell(listed, typed="hel("):
         fail("the live search does not say what is wrong with a regex")
@@ -924,14 +925,28 @@ def live_search(repo, commit):
         fail("the live search does not pass on --removed")
 
     preview = option["--preview"]
-    if shell(preview, commit[:12], "hello") != dig(repo, "--show", commit, "--color", "hello").stdout.decode():
+    if shell(preview, full[:12], "hello") != dig(repo, "--show", full, "--color", "hello").stdout.decode():
         fail("the live search shows something else next to the list than --show prints")
     opens, pager = enter.rsplit(" | ", 1)
-    if pager != "less -R" or "says hello" not in shell(opens, commit[:12], "hello"):
+    if pager != "less -R" or "says hello" not in shell(opens, full[:12], "hello"):
         fail("enter in the live search does not show the commit")
     for command in preview, opens:
-        if shell(command, "", "hello") or shell(command, commit[:12], ""):
+        if shell(command, "", "hello") or shell(command, full[:12], ""):
             fail("the live search runs this without a commit or without a string: " + command)
+
+    # The sh of Git for Windows easily loses a backslash.
+    for content in rb"one \n", rb"two \\n":
+        commit(repo, {"slashes.txt": content}, "more slashes")
+    for typed in r"\n", r"\\n":
+        wanted = dig(repo, "--oneline", "--color", typed).stdout.decode()
+        sha = wanted.split("\033[33m")[-1][:12]
+        listed, below, opened = commands_with(typed)
+        with open(seen) as f:
+            at_start = f.read().splitlines()[-2]
+        if wanted.count("\n") != 1 or shell(listed, typed=typed) != wanted or shell(at_start) != wanted:
+            fail(f"the live search finds other commits for {typed}")
+        if not shell(below, sha, typed) or "more slashes" not in shell(opened, sha, typed):
+            fail(f"the live search does not show the commit with {typed}")
 
     expect("live search without a string", live(), 0)
     with open(seen) as f:
@@ -940,8 +955,10 @@ def live_search(repo, commit):
         fail("the live search lists something before anything is typed")
     for fzf_says, wanted in (1, 0), (130, 0), (2, 2):
         expect(f"live search when fzf exits with {fzf_says}", live(FZF_SAYS=str(fzf_says)), wanted)
-    expect("live search with an old fzf", live(FZF_VERSION="0.24.4 (devel)"), 2, b"needs fzf 0.25 or newer, this is fzf 0.24.4\n")
-    for version in "0.25.0", "0.67.0 (debian)", "1.0.0", "", "fzf, told another way":
+    oldest = 51 if WINDOWS else 25
+    expect("live search with an old fzf", live(FZF_VERSION=f"0.{oldest - 1}.4 (devel)"), 2,
+           b"needs fzf 0.%d or newer, this is fzf 0.%d.4\n" % (oldest, oldest - 1))
+    for version in f"0.{oldest}.0", "0.67.0 (debian)", "1.0.0", "", "fzf, told another way":
         expect(f"live search when fzf says it is {version!r}", live(FZF_VERSION=version), 0)
 
     with open(seen) as f:

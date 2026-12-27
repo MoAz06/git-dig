@@ -269,11 +269,8 @@ std::string nothing_found(const Options& options, size_t other_commits) {
     return text;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) try {
+int run(int argc, char** argv) {
     double started = seconds_now();
-    set_up_terminal();
     Options options = parse_arguments(argc, argv);
     if (!options.directory.empty() && chdir(options.directory.c_str()) != 0) die("cannot go to " + options.directory);
 
@@ -317,6 +314,14 @@ int main(int argc, char** argv) try {
     if (count.printed > 0) return 0;
     if (options.search.terminal && options.search.max_count != 0) note(nothing_found(options, count.changed));
     return 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) try {
+    set_up_terminal();
+    if (argc == 3 && std::string(argv[1]) == "-c" && is_shell_of_fzf()) return run_for_fzf(argv[2], run);
+    return run(argc, argv);
 } catch (const std::bad_alloc&) {
     die("out of memory");
 } catch (const std::exception& e) {

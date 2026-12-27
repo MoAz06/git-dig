@@ -111,8 +111,8 @@ that git uses.
 
 `git dig` without a string is the search from the animation at the top. The list follows what you
 type, below it you see where the selected commit added or removed the string, and enter opens that
-commit in a pager. It needs [fzf](https://github.com/junegunn/fzf) 0.25 or newer. With `--live` you
-can give it something to start with:
+commit in a pager. It needs [fzf](https://github.com/junegunn/fzf) 0.25 or newer, on Windows 0.51.
+With `--live` you can give it something to start with:
 
 ```sh
 git dig --live parse_config        # start with this string
@@ -358,8 +358,9 @@ log differently, git-dig stops with an error and does not guess. Of the
 partial clones only one without file contents (`--filter=blob:none`) was tried on a real
 repository, redis.
 
-The live search has only been run with fzf 0.67 and 0.76. It asks for 0.25 because, going by fzf's
-changelog, that is the version that brought the `--disabled` option it uses.
+The live search has only been run with fzf 0.67 and 0.76, and with 0.77 on Windows. It asks for 0.25
+because, going by fzf's changelog, that is the version that brought the `--disabled` option it uses.
+On Windows it asks for 0.51, because older versions can take git-dig for `cmd.exe` when they run it.
 
 Lines are told apart by a 64-bit hash. A collision could give a wrong answer. It is very
 unlikely, but git-dig does not check for it. A damaged index cannot crash the search, but there

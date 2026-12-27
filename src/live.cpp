@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <unistd.h>
 
 #include "git.h"
@@ -10,7 +11,17 @@
 namespace {
 
 constexpr size_t kContext = 3;  // lines to show before and after a line with the pattern
+
+// fzf runs every command with $SHELL -c, and at the next keystroke it ends that shell. On Windows a sh that
+// ends while it starts git-dig leaves it behind, waiting forever. It also takes \\ for one backslash. So
+// there git-dig is the shell itself.
+#if defined(_WIN32)
+constexpr bool kIsShellOfFzf = true;
+constexpr int kOldestFzf = 51;  // older ones think it is cmd.exe if it is in a folder like Git\cmd
+#else
+constexpr bool kIsShellOfFzf = false;
 constexpr int kOldestFzf = 25;  // fzf 0.25 has --disabled, which keeps fzf from filtering the list itself
+#endif
 
 std::string no_fzf() { return "the live search needs fzf, " + how_to_install_fzf(); }
 
@@ -25,6 +36,28 @@ std::string quoted(const std::string& text) {
         }
     }
     return result + "'";
+}
+
+// The words of a command in which only single quotes and backslashes are special, as in what quoted() makes.
+std::vector<std::string> split(const std::string& command) {
+    std::vector<std::string> words;
+    bool in_word = false, in_quotes = false;
+    for (size_t i = 0; i < command.size(); i++) {
+        char c = command[i];
+        if (c == ' ' && !in_quotes) {
+            in_word = false;
+            continue;
+        }
+        if (!in_word) words.emplace_back();
+        in_word = true;
+        if (c == '\'') {
+            in_quotes = !in_quotes;
+        } else {
+            if (c == '\\' && !in_quotes && i + 1 < command.size()) c = command[++i];
+            words.back() += c;
+        }
+    }
+    return words;
 }
 
 // Git colors its output with escape codes. This is the length of the one that `text` starts
@@ -109,7 +142,7 @@ int live_search(const SearchOptions& options, bool all, bool shallow) {
     const std::string program = own_path(), shell = find_shell();
     if (program.empty()) die("cannot find out where git-dig itself is");
     if (shell.empty()) die("the live search needs the sh that comes with Git for Windows");
-    std::string git_dig = quoted(program);
+    std::string git_dig = kIsShellOfFzf ? "git-dig" : quoted(program);
 
     // What to look for has to be the same in the list, below it and in the pager.
     std::string matching = std::string(options.ignore_case ? " -i" : "") + (options.regex ? " -E" : "");
@@ -125,15 +158,16 @@ int live_search(const SearchOptions& options, bool all, bool shallow) {
     // both between quotes. An error message ends up in the list, where it can be read. A note
     // would end up there too, hence --quiet.
     auto search = [&](const std::string& typed) {
-        return "[ -z " + typed + " ] || " + git_dig + " --quiet --oneline --color" + matching + " -e " + typed + limits +
-               " 2>&1 || true";
+        std::string command = git_dig + " --quiet --oneline --color" + matching + " -e " + typed + limits;
+        return kIsShellOfFzf ? command : "[ -z " + typed + " ] || " + command + " 2>&1 || true";
     };
     std::string header = "enter opens the commit, esc quits";
     if (shallow) header += "\nshallow clone: its oldest commits seem to add everything older";
     std::string with_a_commit = "[ -z {1} ] || [ -z {q} ] || ";
+    std::string preview = git_dig + " --color" + matching + " --show {1} -e {q}";
 
     set_variable("FZF_DEFAULT_COMMAND", search(quoted(options.pattern)));  // fills the list at the start
-    set_variable("SHELL", shell);  // fzf runs these commands with $SHELL, and they are written for sh
+    set_variable("SHELL", kIsShellOfFzf ? program : shell);
     std::vector<std::string> arguments = {
         "fzf", "--ansi", "--disabled", "--layout=reverse",
         "--prompt", "history> ",
@@ -141,7 +175,7 @@ int live_search(const SearchOptions& options, bool all, bool shallow) {
         "--query", options.pattern,
         "--bind", "change:reload:" + search("{q}"),
         "--bind", "enter:execute:" + with_a_commit + "git show --color=always" + matching_in_git + " -S{q} {1} -- | less -R",
-        "--preview", with_a_commit + git_dig + " --color" + matching + " --show {1} -e {q}",
+        "--preview", kIsShellOfFzf ? preview : with_a_commit + preview,
         "--preview-window", "down:60%:wrap",
     };
     pid_t fzf = start_program(arguments);
@@ -150,6 +184,30 @@ int live_search(const SearchOptions& options, bool all, bool shallow) {
     int code = wait_for(fzf);
     // fzf says 1 when nothing was chosen and 130 when you leave with esc. Neither is a failure here.
     return code == 1 || code == 130 ? 0 : code;
+}
+
+bool is_shell_of_fzf() {
+    const char* shell = getenv("SHELL");
+    return kIsShellOfFzf && shell && shell == own_path();
+}
+
+int run_for_fzf(const std::string& command, const std::function<int(int, char**)>& run) {
+    std::vector<std::string> words = split(command);
+    if (words.empty()) return 0;
+    if (words[0] != "git-dig") {  // the pager after enter, which is for a real shell
+        set_variable("SHELL", find_shell());
+        pid_t shell = start_in_shell(command, -1);
+        leave_signals_to_program();
+        return shell == -1 ? 127 : wait_for(shell);
+    }
+    // Nothing was typed or there is no commit to show.
+    auto paths = std::find(words.begin(), words.end(), "--");
+    if (std::find(words.begin(), paths, "") != paths) return 0;
+    dup2(STDOUT_FILENO, STDERR_FILENO);
+    std::vector<char*> arguments;
+    for (std::string& word : words) arguments.push_back(word.data());
+    run(arguments.size(), arguments.data());
+    return 0;  // not finding anything is not a mistake for fzf
 }
 
 int show_commit(const std::string& commit, const Pattern& pattern, const SearchOptions& options) {
