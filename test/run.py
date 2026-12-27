@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 GIT_DIG = os.path.abspath(sys.argv[1])
@@ -55,18 +56,19 @@ def on_terminal(repo, *args, rows=1000, **env):
     terminal, end = pty.openpty()
     fcntl.ioctl(end, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 100, 0, 0))
     run = subprocess.Popen([GIT_DIG, "-C", repo, *args], env=dict(ENV, **env), stdin=end, stdout=end, stderr=end, start_new_session=True)
-    os.close(end)
+
+    # A Mac throws away what was not read yet when this end is closed. So it stays open, and a zero byte comes last.
+    def mark_the_end():
+        run.wait()
+        os.write(end, b"\0")
+
+    threading.Thread(target=mark_the_end).start()
     seen = b""
-    while True:
-        try:
-            part = os.read(terminal, 65536)
-        except OSError:  # Linux says it like this when the other end is closed
-            break
-        if not part:
-            break
-        seen += part
+    while not seen.endswith(b"\0"):
+        seen += os.read(terminal, 65536)
+    os.close(end)
     os.close(terminal)
-    return run.wait(), seen.decode(errors="replace").replace("\r\n", "\n")
+    return run.wait(), seen[:-1].decode(errors="replace").replace("\r\n", "\n")
 
 
 def fail(message):
