@@ -874,11 +874,11 @@ def live_search(repo, full):
         program = os.path.join(tools, os.path.basename(GIT_DIG))
         return subprocess.run([program, "-C", where, "--live", *args], env=dict(env, **more), capture_output=True)
 
-    def shell(command, sha="", typed=""):
+    def shell(command, sha="", typed="", **more):
         # fzf puts these two in the command between single quotes
         for name, value in ("{1}", sha), ("{q}", typed):
             command = command.replace(name, "'" + value.replace("'", "'\\''") + "'")
-        run = subprocess.run([shell_of_fzf, "-c", command], cwd=repo, env=dict(env, SHELL=shell_of_fzf), capture_output=True)
+        run = subprocess.run([shell_of_fzf, "-c", command], cwd=repo, env=dict(env, SHELL=shell_of_fzf, **more), capture_output=True)
         return (run.stdout + run.stderr).decode()
 
     expect("live search", live("hel", "--", "it's not there", "src"), 0)
@@ -933,6 +933,10 @@ def live_search(repo, full):
     for command in preview, opens:
         if shell(command, "", "hello") or shell(command, full[:12], ""):
             fail("the live search runs this without a commit or without a string: " + command)
+
+    # Without a TERM less does not start, and fzf can empty it on Windows.
+    if WINDOWS and not shell('echo "$TERM"', TERM="").strip():
+        fail("enter in the live search opens a pager that does not know the terminal")
 
     # The sh of Git for Windows easily loses a backslash.
     for content in rb"one \n", rb"two \\n":

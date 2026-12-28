@@ -224,7 +224,9 @@ std::string find_shell() {
     if (GetFileAttributesA(shell.c_str()) == INVALID_FILE_ATTRIBUTES) return "";
 
     // What git sets for the programs it starts. The pager is in the same folder as the shell.
-    set_variable("TERM", "cygwin", false);
+    // fzf empties TERM if it is cygwin, and then less does not start.
+    const char* terminal = getenv("TERM");
+    if (!terminal || !*terminal) set_variable("TERM", "xterm-256color");
     set_variable("MSYS2_ARG_CONV_EXCL", "*");  // or the shell makes a path in C:\ of a string like /api
     const char* path = getenv("PATH");
     set_variable("PATH", std::string(full) + ';' + (path ? path : ""));
