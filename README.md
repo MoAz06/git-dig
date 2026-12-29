@@ -39,12 +39,21 @@ There are more numbers [further down](#numbers).
 
 ## Install
 
+With [Homebrew](https://brew.sh), on a Mac or on Linux:
+
+```sh
+brew install MoAz06/tap/git-dig
+```
+
+Without Homebrew:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/MoAz06/git-dig/main/install.sh | sh
 ```
 
 This puts the program, `git-dig`, in `~/.local/bin` and its manual page in
-`~/.local/share/man`. It runs on Linux with an x86-64 CPU and on macOS 15 or newer, and it needs git.
+`~/.local/share/man`. Either way it runs on Linux with an x86-64 CPU and on macOS 15 or newer, and it
+needs git.
 
 On Windows, in PowerShell:
 
