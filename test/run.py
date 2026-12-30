@@ -521,6 +521,41 @@ def who_added_it(repo):
     return sum(in_parallel(compare, WORDS))
 
 
+def longest_agrees(repo):
+    """--longest gives what --removed gives, sorted by the time between the two commits."""
+    times = dict(line.split() for line in git(repo, "log", "--format=%H %ct").decode().splitlines())
+
+    def compare(string):
+        wanted = []
+        for result in dig(repo, "--removed", "--json", string).stdout.splitlines():
+            result = json.loads(result)
+            if result["more_lines"]:
+                return 0  # then --removed does not show enough to compare with
+            added = [line["text"].strip() for line in result["lines"] if line["type"] == "added"]
+            aged = []
+            for line in result["lines"]:
+                if line["type"] == "removed":
+                    known = "added_by" in line
+                    aged.append((max(0, int(times[result["commit"]]) - int(times[line["added_by"]["commit"]])) if known else -1, line))
+                    if known and line["days"] != aged[-1][0] // 86400:
+                        fail(f"{line} in {result['commit']} was there for {aged[-1][0]} seconds")
+            aged.sort(key=lambda pair: -pair[0])
+            gone = []
+            for age, line in aged:
+                if line["text"].strip() in added:
+                    added.remove(line["text"].strip())
+                else:
+                    gone.append((age, line))
+            gone = gone or aged
+            wanted.append((gone[0][0], result["commit"], [line for _, line in gone]))
+        wanted.sort(key=lambda entry: -entry[0])
+        got = [json.loads(line) for line in dig(repo, "--longest", "--json", string).stdout.splitlines()]
+        if [(result["commit"], result["lines"]) for result in got] != [entry[1:] for entry in wanted]:
+            fail(f"--longest {string!r} gives {got}\ninstead of {wanted}")
+        return len(wanted)
+    return sum(in_parallel(compare, random_strings()))
+
+
 def limited_to_paths(repo):
     """With paths git-dig shows the commits for which git log -S names a file in one of them."""
     os.makedirs(repo + "/d1/deep", exist_ok=True)
@@ -707,6 +742,8 @@ def only_removed(repo):
     got = on_terminal(repo, "--added", "from nowhere")
     if got != (1, wanted):
         fail(f"--added for something that was only removed prints {got}")
+    if dig(repo, "--longest", "nowhere").stdout != dig(repo, "--removed", "nowhere").stdout or not dig(repo, "--longest", "nowhere").stdout:
+        fail("--longest does not show a line of which nobody knows who had added it")
 
 
 def odd_bytes_in_json(repo):
@@ -742,10 +779,10 @@ def removed_lines(repo):
 
     removal = f"{sha[4]} 2024-03-01 remove helpers (Linus)\n"
     in_lib = ("  - lib.c: int helper(void);\n  - lib.c: int helper_two(void);\n"
-              f"    added in {sha[0]} 2024-03-01 add helpers (Ada)\n")
-    in_main = f"  - main.c: helper();\n    added in {sha[1]} 2024-03-01 rename and use (Grace)\n"
+              f"    added in {sha[0]} 2024-03-01 add helpers (Ada), stayed less than a day\n")
+    in_main = f"  - main.c: helper();\n    added in {sha[1]} 2024-03-01 rename and use (Grace), stayed less than a day\n"
     moved = (f"{sha[5]} 2024-03-01 move to another file (Grace)\n  - other.c: int moved_call;\n"
-             f"    added in {sha[3]} 2024-03-01 rename again (Linus)\n")
+             f"    added in {sha[3]} 2024-03-01 rename again (Linus), stayed less than a day\n")
     for arguments, wanted in (["helper"], removal + in_lib + in_main), (["helper", "--", "lib.c"], removal + in_lib), \
             (["--oneline", "helper"], removal), (["moved_call"], ""), (["moved_call", "--", "other.c"], moved), (["one_more"], ""):
         got = dig(repo, "--removed", *arguments).stdout.decode()
@@ -753,12 +790,58 @@ def removed_lines(repo):
             fail(f"output with --removed {arguments}:\n{got}\ninstead of:\n{wanted}")
     seen = re.sub(r" \(\d+ years ago\)", "", on_terminal(repo, "--no-color", "--quiet", "--removed", "helper")[1])
     wanted = (f"{sha[4]}  remove helpers\n  Linus, 2024-03-01\n  lib.c\n  - int helper(void);\n  - int helper_two(void);\n"
-              f"    added by Ada, 2024-03-01 in {sha[0]}\n  main.c\n  - helper();\n    added by Grace, 2024-03-01 in {sha[1]}\n")
+              f"    added by Ada, 2024-03-01 in {sha[0]}, stayed less than a day\n  main.c\n  - helper();\n"
+              f"    added by Grace, 2024-03-01 in {sha[1]}, stayed less than a day\n")
     if seen != wanted:
         fail(f"--removed on a terminal prints:\n{seen}\ninstead of:\n{wanted}")
     line = json.loads(dig(repo, "--removed", "--json", "helper").stdout)["lines"][0]
     if line["added_by"] != dict(commit=git(repo, "rev-parse", sha[0]).decode().strip(), date="2024-03-01", author="Ada", subject="add helpers"):
         fail(f"--removed --json gives this line:\n{line}")
+
+
+def longest_first(repo):
+    """--longest sorts by how long a line was there, and leaves out what a commit only moved."""
+    os.mkdir(repo)
+    git(repo, "init", "-q", "-b", "main")
+
+    def on(date, files, message, author_date=None):
+        commit(repo, files, message, GIT_COMMITTER_DATE=f"{date}T12:00:00+0000", GIT_AUTHOR_DATE=f"{author_date or date}T12:00:00+0000")
+
+    on("2005-04-16", {"a.c": b"\t/* temporary fix */\nint a;\n", "old.c": b"a temporary fix\n"}, "start")
+    on("2010-01-01", {"b.c": b"temporary fix 1\ntemporary fix 2\ntemporary fix 3\n"}, "three more", author_date="1980-01-01")
+    on("2015-01-02", {"a.c": b"int a;\n", "c.c": b"    /* temporary fix */\n", "old.c": b"\n"}, "move one and remove one")
+    on("2016-06-01", {"b.c": b"temporary fix 3\n", "d.c": b"temporary fix 4\n"}, "swap")
+    on("2016-05-01", {"d.c": b"\n"}, "a clock that was wrong")
+    on("2016-06-20", {"b.c": b"\n"}, "remove the last one")
+    on("2017-06-20", {"e.c": b"twice\n" * 3}, "three times")
+    on("2017-07-25", {"e.c": b"\n", "f.c": b"twice\n"}, "once")
+    sha = git(repo, "log", "--reverse", "--format=%h", "--abbrev=12").decode().split()
+
+    three = f"    added in {sha[1]} 1980-01-01 three more (test), stayed 6 years\n"
+    entries = [
+        f"{sha[2]} 2015-01-02 move one and remove one (test)\n  - old.c: a temporary fix\n"
+        f"    added in {sha[0]} 2005-04-16 start (test), stayed at least 9 years\n",
+        f"{sha[5]} 2016-06-20 remove the last one (test)\n  - b.c: temporary fix 3\n" + three,
+        f"{sha[3]} 2016-06-01 swap (test)\n  - b.c: temporary fix 1\n  - b.c: temporary fix 2\n" + three,
+        f"{sha[4]} 2016-05-01 a clock that was wrong (test)\n  - d.c: temporary fix 4\n"
+        f"    added in {sha[3]} 2016-06-01 swap (test), stayed less than a day\n",
+    ]
+    first_lines = "".join(entry[:entry.index("\n") + 1] for entry in entries)
+    twice = (f"{sha[7]} 2017-07-25 once (test)\n  - e.c: twice\n"
+             f"    added in {sha[6]} 2017-06-20 three times (test), stayed 5 weeks\n")
+    for arguments, wanted in (["temporary fix"], "".join(entries)), (["-n", "1", "temporary fix"], entries[0]), \
+            (["--oneline", "temporary fix"], first_lines), (["--removed", "temporary fix", "--", "b.c"], entries[1] + entries[2]), \
+            (["--hashes", "-n", "2", "temporary fix"], git(repo, "rev-parse", sha[2], sha[5]).decode()), (["twice"], twice):
+        got = dig(repo, "--longest", *arguments).stdout.decode()
+        if got != wanted:
+            fail(f"output with --longest {arguments}:\n{got}\ninstead of:\n{wanted}")
+
+    seen = on_terminal(repo, "--no-color", "--longest", "-n", "1", "temporary fix")[1]
+    if f"    added by test, 2005-04-16 in {sha[0]}, stayed at least 9 years\n\n1 of 4 commits, " not in seen:
+        fail(f"--longest on a terminal prints:\n{seen}")
+    code, seen = on_terminal(repo, "--longest", "int")
+    if code != 1 or not seen.endswith("Leave out --longest to see the commit that added or moved it\n"):
+        fail(f"--longest for something that was never removed prints:\n{seen}")
 
 
 def shows_a_commit(repo):
@@ -1019,6 +1102,8 @@ def mistakes(repo):
     expect("bad count", dig(repo, "-n", "many", "x"), 2, b"not a valid value")
     expect("missing value", dig(repo, "x", "-n"), 2, b"needs a value")
     expect("two strings", dig(repo, "-e", "a", "b"), 2, b"after --")
+    for other in "--added", "--reverse", "--first":
+        expect(f"--longest with {other}", dig(repo, "--longest", other, "a"), 2, b"leave out " + other.encode())
     expect("two strings with -e", dig(repo, "-e", "a", "-e", "b"), 2, b"more than once")
     expect("path outside", dig(repo, "a", "--", "../x"), 2, b"outside the repository")
     expect("a regex that is not valid", dig(repo, "-E", "a(b"), 2, b"this regex is not valid: ")
@@ -1110,7 +1195,7 @@ def damaged_files(repo):
         remove_folder(copy + "/.git/dig")
         os.mkdir(copy + "/.git/dig")
         write_files(copy + "/.git/dig", good_index, broken, rng)
-        options = rng.choice([["--hashes"], [], ["-n", "3", "--reverse"], ["--update"], ["--removed"], ["--all", "--json"]])
+        options = rng.choice([["--hashes"], [], ["-n", "3", "--reverse"], ["--update"], ["--removed"], ["--longest"], ["--all", "--json"]])
         string = rng.choice([["needle"], ["-i", "NEEDLE"], ["-E", "n..dle$"], ["-E", "[d-n]{4}"]])
         run = dig(copy, *options, *string, "--", *rng.choice([[], ["dir"]]))
         if run.returncode not in (0, 1, 2):
@@ -1162,6 +1247,7 @@ def random_repository():
     ok("paths limit the commits to the files git names")
     added_and_removed(repo, Versions(repo))
     ok("--added and --removed give the commits after which there are more matches, or fewer")
+    ok(f"--longest puts {longest_agrees(repo)} of the removals in the right order")
 
 
 def linear_repository():
@@ -1178,7 +1264,8 @@ def readable_repository():
     ok("on a terminal it is easy to read, long output goes to the pager, and there are tips when nothing is found")
     odd_bytes_in_json(work + "/output")
     removed_lines(work + "/removed")
-    ok("the output shows the commit, the file, the line and who had added it, as text and as JSON")
+    longest_first(work + "/longest")
+    ok("the output shows the commit, the file, the line, who had added it and how long it was there, as text and as JSON")
     live_search(output, shows_a_commit(output))
     ok("--show prints the lines around the string, and the live search gives fzf commands that work")
 

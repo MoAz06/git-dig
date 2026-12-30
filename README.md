@@ -9,13 +9,13 @@ d89fb9a5a610  bpo-45320: Remove long-deprecated inspect methods (GH-28618)
   Hugo van Kemenade, 2021-10-20 (5 years ago)
   Lib/inspect.py
   - def getargspec(func):
-    added by Yury Selivanov, 2016-01-11 (10 years ago) in 37dc2b28834c
+    added by Yury Selivanov, 2016-01-11 in 37dc2b28834c, stayed 5 years
 
 1 of 2 commits, searched 134,984 in 0.05 s
 ```
 
-You see who removed it, when, and who had added it. Without `--removed` you get every commit that
-added or removed the string.
+You see who removed it, when, who had added it and how long it was there. Without `--removed` you
+get every commit that added or removed the string.
 
 This is CPython, with 135,000 commits. A search takes a few hundredths of a second there, which is
 fast enough to search while you type. `git dig` without a string does that:
@@ -92,6 +92,7 @@ git dig -E 'parse_?config\('             # a regular expression, as in grep -E
 git dig --all 'parse_config('            # in all branches, tags and stashes
 git dig --added 'parse_config('          # only where it was added
 git dig --removed 'parse_config('        # only where it was removed, and who had added it
+git dig --longest 'temporary fix'        # the same, but what had been there the longest comes first
 ```
 
 You can combine these. Under every commit you get the lines with the string that the commit added (`+`) or removed
@@ -117,6 +118,21 @@ d63a3b8beb4a  Implement PEP 393.
 
 `--oneline` leaves those lines out. If there is more than fits on the screen, it goes to the pager
 that git uses.
+
+`--longest` finds out how long something really lasted. In the Linux kernel:
+
+```console
+$ git dig --longest -n 1 -i 'temporary fix'
+3fc36ae6abd2  tty: serial: ip22zilog: Use platform device for probing
+  Thomas Bogendoerfer, 2025-07-25 (17 months ago)
+  drivers/tty/serial/ip22zilog.c
+  - * Temporary fix.
+    added by Linus Torvalds, 2005-04-16 in 1da177e4c3f4, stayed at least 20 years
+
+1 of 26 commits, searched 1,533,239 in 0.46 s
+```
+
+It says "at least" for a line that was there in the first commit, because it can be older than that.
 
 `git dig` without a string is the search from the animation at the top. The list follows what you
 type, below it you see where the selected commit added or removed the string, and enter opens that
@@ -144,7 +160,8 @@ git dig --hashes -n 3 'parse_config(' | xargs -r git show
 ```
 
 `--json` prints every commit as one line of JSON, with the full hash, the lines and, with
-`--removed`, who had added them. `git dig --help` describes the fields.
+`--removed`, who had added them and how many days they were there. `git dig --help` describes the
+fields.
 
 ```console
 $ git dig --json --removed -n 1 'def getargspec'
@@ -209,6 +226,11 @@ On 1,400 to 3,000 removed lines per repository, not counting those that were in 
 than once, both named the same commit for 97% of the lines in redis, 96% in git and 94% in
 CPython. The cases above explain the rest, except for about ten lines.
 
+How long a line stayed is the time between those two commits, by their committer dates. The author
+dates, which are the ones you see, are not good enough for that: Linux has a commit from 1970 and one
+from 2085. A line that gets another indentation is a new line to git-dig, so the text can have been
+there longer than it says.
+
 ## Shallow and partial clones
 
 In a shallow clone the history is cut off. The commits at the cut have no parents there, so to
@@ -262,7 +284,7 @@ commit and walks the history the way git does.
 | cpython | 134,984 | 945 MB | 6.5 s | 535 MB | 0.022 s |
 | linux | 1,533,239 | 6.7 GB | 115 s | 2.1 GB | 0.2 s |
 
-`git log -S` itself takes 3.5 s on redis, 30 s on cpython and 17 minutes on linux.
+`git log -S` itself takes 3.5 s on redis, 30 s on cpython and 7 minutes on linux.
 
 A search first checks for new commits. This is what that adds:
 
@@ -296,7 +318,7 @@ The options cost a little extra. On CPython:
 | `PyUnicode_AsUTF8AndSize` | 0.022 s |
 | the same with `-i` | 0.021 s |
 | the same with `--all` (175,500 commits) | 0.034 s |
-| the same with `--removed` | 0.045 s |
+| the same with `--removed` or `--longest` | 0.045 s |
 | `-E 'def \w+_async\('` | 0.022 s |
 | `-E '[A-Z][a-z]+_[0-9]{3}'`, without any plain text to look for | 0.3 to 0.4 s |
 | the same with `-i` | 0.7 s |
@@ -326,10 +348,10 @@ This needs Python and git. It builds small repositories with odd cases (renames,
 binary files, lines of 400 KB, a random history with merges and clocks that run backwards) and
 compares every answer with git: after each new commit, after switching branches, after rewriting
 history, in a shallow clone, in a partial clone, in a linked worktree, and with `-i`, `-E` and
-`--all`. What `--removed` says is compared with `git blame`. Then it damages index
-files and packfiles at random and checks that git-dig stops with a message instead of crashing.
-The live search is tested without fzf: a stand-in records the commands fzf would run, and the
-test runs those.
+`--all`. What `--removed` says is compared with `git blame`, and `--longest` with the dates in
+`git log`. Then it damages index files and packfiles at random and checks that git-dig stops with a
+message instead of crashing. The live search is tested without fzf: a stand-in records the commands
+fzf would run, and the test runs those.
 
 The tests also pass with the sanitizers of gcc switched on:
 

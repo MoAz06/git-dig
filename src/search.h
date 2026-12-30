@@ -18,6 +18,7 @@ struct SearchOptions {
     Format format = kLines;
     long max_count = -1;  // -1 means all commits
     bool reverse = false;
+    bool longest = false;  // the lines that had been there the longest first, only with kRemoved
     bool color = false;
     bool terminal = false;  // somebody is reading along, so make it easy to read and say how long it took
     double started = 0;     // when that somebody started to wait

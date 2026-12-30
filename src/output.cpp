@@ -4,6 +4,8 @@
 #include <chrono>
 #include <ctime>
 
+#include "lifetime.h"
+
 namespace {
 
 struct Colors {
@@ -76,6 +78,7 @@ void append_excerpt(std::string& out, std::string_view line, const Pattern& patt
     if (cut_end) out += "...";
 }
 
+// The commit on one line, without the newline.
 void append_header(std::string& out, const Index& index, CommitPlace place, const Colors& colors) {
     CommitInfo info = info_of(index, place);
     out += colors.hash;
@@ -87,7 +90,7 @@ void append_header(std::string& out, const Index& index, CommitPlace place, cons
     append_clean(out, info.subject);
     out += " (";
     append_clean(out, info.author);
-    out += ")\n";
+    out += ')';
 }
 
 void append_line(std::string& out, const Index& index, const ShownLine& shown, const Pattern& pattern, const Colors& colors) {
@@ -106,6 +109,15 @@ void append_line(std::string& out, const Index& index, const ShownLine& shown, c
     out += '\n';
 }
 
+// 40 becomes "5 weeks".
+std::string in_words(long days) {
+    auto count = [](long number, const char* unit) { return std::to_string(number) + ' ' + unit + (number == 1 ? "" : "s"); };
+    if (days < 14) return count(days, "day");
+    if (days < 61) return count(days / 7, "week");
+    if (days < 731) return count(days * 12 / 365, "month");
+    return count(days * 4 / 1461, "year");
+}
+
 // How long ago a date like 2021-10-20 was. Empty for a date in the future, some commits have one.
 std::string age_of(std::string_view date) {
     int year;
@@ -119,22 +131,27 @@ std::string age_of(std::string_view date) {
     tm today = *localtime(&now);
     long days = day_number(today.tm_year + 1900, today.tm_mon + 1, today.tm_mday) - day_number(year, month, day);
 
-    auto ago = [](long count, const char* unit) { return std::to_string(count) + ' ' + unit + (count == 1 ? " ago" : "s ago"); };
     if (days < 0) return "";
     if (days == 0) return "today";
     if (days == 1) return "yesterday";
-    if (days < 14) return ago(days, "day");
-    if (days < 61) return ago(days / 7, "week");
-    if (days < 731) return ago(days * 12 / 365, "month");
-    return ago(days * 4 / 1461, "year");
+    return in_words(days) + " ago";
 }
 
 void append_who_and_when(std::string& out, const CommitInfo& info) {
     append_clean(out, info.author);
     out += ", ";
     append_clean(out, info.date);
-    std::string age = age_of(info.date);
-    if (!age.empty()) out += " (" + age + ")";
+}
+
+constexpr uint64_t kDay = 24 * 60 * 60;
+
+// How long a removed line had been there, such as "stayed 5 years". Only for a line with an added_by.
+std::string stayed(const Index& index, const Result& result, const ShownLine& line) {
+    uint64_t days = lifetime_of(index, result, line).value() / kDay;
+    if (days == 0) return "stayed less than a day";
+    // What came with the first commit is often older than the repository.
+    bool at_first_commit = index.segment(line.added_by->segment).parents(line.added_by->commit).empty();
+    return std::string("stayed ") + (at_first_commit ? "at least " : "") + in_words(days);
 }
 
 // The length of the UTF-8 character that the text starts with, 0 if it starts with something else.
@@ -188,7 +205,7 @@ void append_json_commit(std::string& out, const Index& index, CommitPlace place)
     append_json(out, info.subject);
 }
 
-void append_json_line(std::string& out, const Index& index, const ShownLine& shown, const Pattern& pattern) {
+void append_json_line(std::string& out, const Index& index, const Result& result, const ShownLine& shown, const Pattern& pattern) {
     const Segment& segment = index.segment(shown.line.segment);
     Change change = segment.change(shown.change);
     out += shown.added ? "{\"type\":\"added\",\"path\":" : "{\"type\":\"removed\",\"path\":";
@@ -208,7 +225,7 @@ void append_json_line(std::string& out, const Index& index, const ShownLine& sho
     if (shown.added_by) {
         out += ",\"added_by\":{";
         append_json_commit(out, index, *shown.added_by);
-        out += '}';
+        out += "},\"days\":" + std::to_string(lifetime_of(index, result, shown).value() / kDay);
     }
     out += '}';
 }
@@ -220,6 +237,7 @@ std::string as_text(const Index& index, const std::vector<Result>& results, cons
     std::string out;
     for (const Result& result : results) {
         append_header(out, index, result.commit, colors);
+        out += '\n';
         for (size_t i = 0; i < result.lines.size(); i++) {
             const ShownLine& line = result.lines[i];
             append_line(out, index, line, pattern, colors);
@@ -228,6 +246,7 @@ std::string as_text(const Index& index, const std::vector<Result>& results, cons
             if (!line.added_by || again) continue;
             out += "    added in ";
             append_header(out, index, *line.added_by, colors);
+            out += ", " + stayed(index, result, line) + '\n';
         }
         if (result.more_lines) out += "  ... " + std::to_string(result.more_lines) + " more lines\n";
     }
@@ -244,6 +263,8 @@ std::string for_reading(const Index& index, const std::vector<Result>& results, 
         append_clean(out, info.subject);
         out += std::string(colors.reset) + "\n  " + colors.detail;
         append_who_and_when(out, info);
+        std::string age = age_of(info.date);
+        if (!age.empty()) out += " (" + age + ")";
         out += std::string(colors.reset) + '\n';
 
         for (size_t i = 0; i < result.lines.size(); i++) {
@@ -262,7 +283,8 @@ std::string for_reading(const Index& index, const std::vector<Result>& results, 
             if (!line.added_by || again) continue;
             out += std::string("    ") + colors.detail + "added by ";
             append_who_and_when(out, info_of(index, *line.added_by));
-            out += std::string(" in ") + colors.reset + colors.hash + hash_of(index, *line.added_by).substr(0, 12) + colors.reset + '\n';
+            out += std::string(" in ") + colors.reset + colors.hash + hash_of(index, *line.added_by).substr(0, 12) + colors.reset;
+            out += ", " + stayed(index, result, line) + '\n';
         }
         if (result.more_lines)
             out += std::string("  ") + colors.detail + "... " + std::to_string(result.more_lines) + " more lines" + colors.reset + '\n';
@@ -278,7 +300,7 @@ std::string as_json(const Index& index, const std::vector<Result>& results, cons
         out += ",\"change\":" + std::to_string(result.change) + ",\"lines\":[";
         for (size_t i = 0; i < result.lines.size(); i++) {
             if (i > 0) out += ',';
-            append_json_line(out, index, result.lines[i], pattern);
+            append_json_line(out, index, result, result.lines[i], pattern);
         }
         out += "],\"more_lines\":" + std::to_string(result.more_lines) + "}\n";
     }

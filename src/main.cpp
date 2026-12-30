@@ -44,6 +44,7 @@ constexpr char kUsage[] =
     "  -e <string>    the string to look for, if it starts with a dash\n"
     "  --all          search all branches and tags, not only the current branch\n"
     "  --removed      only commits that removed it, and who had added those lines\n"
+    "  --longest      like --removed, but what had been there the longest comes first\n"
     "  --added        only commits that added it\n"
     "\n"
     "what to show\n"
@@ -139,6 +140,8 @@ Options parse_arguments(int argc, char** argv) {
             options.search.only = SearchOptions::kAdded;
         } else if (argument == "--removed") {
             options.search.only = SearchOptions::kRemoved;
+        } else if (argument == "--longest") {
+            options.search.longest = true;
         } else if (argument == "--first") {
             options.first = true;
         } else if (argument == "--reverse") {
@@ -185,6 +188,12 @@ Options parse_arguments(int argc, char** argv) {
         if (options.has_pattern) options.search.pattern += ' ';
         options.search.pattern += word;
         options.has_pattern = true;
+    }
+    if (options.search.longest) {
+        if (options.search.only == SearchOptions::kAdded) die("--longest is about lines that were removed, so leave out --added");
+        if (options.first || options.search.reverse)
+            die(std::string("--longest has an order of its own, so leave out ") + (options.first ? "--first" : "--reverse"));
+        options.search.only = SearchOptions::kRemoved;
     }
     if (options.first) {
         options.search.reverse = true;
@@ -251,9 +260,10 @@ std::string nothing_found(const Options& options, size_t other_commits) {
     if (other_commits > 0) {  // so it does occur, only not in the way that was asked for
         bool removed = options.search.only == SearchOptions::kRemoved;
         std::string count = other_commits == 1 ? "commit" : std::to_string(other_commits) + " commits";
+        const char* option = options.search.longest ? "--longest" : removed ? "--removed" : "--added";
         return std::string("no commit") + (options.all ? "" : " on this branch") + (removed ? " removed '" : " added '") +
                options.search.pattern + "'" + (options.search.paths.empty() ? "" : " in these files") + ". Leave out " +
-               (removed ? "--removed" : "--added") + " to see the " + count + " that " + (removed ? "added" : "removed") + " or moved it";
+               option + " to see the " + count + " that " + (removed ? "added" : "removed") + " or moved it";
     }
 
     std::string text = "nothing found for '" + options.search.pattern + "'";

@@ -58,6 +58,13 @@ file more than once, that is the last commit that added one. The README lists th
 .B git blame
 names another commit. A commit that only moves the string to another file is not a result.
 .TP
+.B \-\-longest
+Like
+.BR \-\-removed ,
+but sorted by how long the lines had been there, the longest first. Lines that the commit only moved
+or gave another indentation are left out. The time is that between the two commits, by their committer
+dates. It says \(aqat least\(aq if the line was already there in the first commit.
+.TP
 .B \-\-added
 Only commits after which the string occurs more often than before.
 .SH WHAT TO SHOW
@@ -150,7 +157,9 @@ a removed line also has
 .IR added_by ,
 with the
 .IR commit ", " date ", " author " and " subject
-of the commit that had added it. It is left out if no such commit is found, for example because it
+of the commit that had added it, and
+.IR days ,
+how long the line had been there. They are left out if no such commit is found, for example because it
 was a merge.
 .SH EXIT STATUS
 0 if there are commits, 1 if there are none and 2 if something went wrong.
@@ -166,6 +175,7 @@ git dig \(aqparse_config(\(aq
 git dig \-\-first \(aqparse_config(\(aq
 git dig \(aqparse_config(\(aq \-\- src \(aq*.h\(aq
 git dig \-\-removed \-n 1 \(aqparse_config(\(aq
+git dig \-\-longest \-i \(aqtemporary fix\(aq
 git dig \-iE \-\-all \(aqparse_?config\e(\(aq
 git dig \-\-hashes \-n 3 \(aqparse_config(\(aq | xargs \-r git show
 .fi

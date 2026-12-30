@@ -150,7 +150,7 @@ int live_search(const SearchOptions& options, bool all, bool shallow) {
     std::string limits;
     if (all) limits += " --all";
     if (options.only == SearchOptions::kAdded) limits += " --added";
-    if (options.only == SearchOptions::kRemoved) limits += " --removed";
+    if (options.only == SearchOptions::kRemoved) limits += options.longest ? " --longest" : " --removed";
     if (!options.paths.empty()) limits += " --";
     for (const std::string& path : options.paths) limits += ' ' + quoted(path);
 

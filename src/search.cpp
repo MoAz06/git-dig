@@ -6,6 +6,7 @@
 #include <mutex>
 #include <tuple>
 
+#include "lifetime.h"
 #include "origin.h"
 #include "output.h"
 #include "pager.h"
@@ -161,9 +162,10 @@ struct CommitLines {
     }
 };
 
-// Gives every result the matching lines that its commit added or removed.
+// Gives every result the matching lines that its commit added or removed: the first few in the order
+// we print them, or `all` of them in any order.
 void add_lines(const Index& index, const std::vector<std::vector<MatchedLine>>& matched, const std::vector<Hit>& hits,
-               std::vector<Result>& results) {
+               std::vector<Result>& results, bool all) {
     std::vector<std::vector<uint32_t>> result_of_commit, result_of_change;
     for (size_t s = 0; s < index.segment_count(); s++) {
         result_of_commit.emplace_back(index.segment(s).commit_count(), kNone);
@@ -180,14 +182,28 @@ void add_lines(const Index& index, const std::vector<std::vector<MatchedLine>>& 
     };
 
     // Every thread goes through the lines it found itself.
-    std::vector<CommitLines> lines(results.size());
-    run_parallel(matched.size(), [&](int part) {
+    auto for_every_line = [&](int part, auto use) {
         for (const MatchedLine& line : matched[part]) {
             index.segment(line.segment).postings(line.number).read_line([&](uint32_t change, int32_t delta) {
                 uint32_t result = result_of_change[line.segment][change];
-                if (result != kNone) lines[result].add({change, delta > 0, line}, before);
+                if (result != kNone) use(result, ShownLine{change, delta > 0, line});
             });
         }
+    };
+    if (all) {
+        std::mutex mutex;
+        run_parallel(matched.size(), [&](int part) {
+            std::vector<std::pair<uint32_t, ShownLine>> lines;
+            for_every_line(part, [&](uint32_t result, const ShownLine& line) { lines.emplace_back(result, line); });
+            std::lock_guard lock(mutex);
+            for (const auto& [result, line] : lines) results[result].lines.push_back(line);
+        });
+        return;
+    }
+
+    std::vector<CommitLines> lines(results.size());
+    run_parallel(matched.size(), [&](int part) {
+        for_every_line(part, [&](uint32_t result, const ShownLine& line) { lines[result].add(line, before); });
     });
     for (size_t i = 0; i < results.size(); i++) {
         results[i].lines.assign(lines[i].lines, lines[i].lines + lines[i].kept);
@@ -246,7 +262,8 @@ CommitCount search(const Index& index, const Pattern& pattern, const SearchOptio
     }
 
     int threads = std::clamp<size_t>(tasks.size(), 1, options.threads);
-    bool with_lines = options.format == SearchOptions::kLines || options.format == SearchOptions::kJson;
+    bool prints_lines = options.format == SearchOptions::kLines || options.format == SearchOptions::kJson;
+    bool with_lines = prints_lines || options.longest;
     std::vector<std::vector<MatchedLine>> matched(threads);
     std::atomic<size_t> next{0};
     run_parallel(threads, [&](int thread) {
@@ -288,10 +305,19 @@ CommitCount search(const Index& index, const Pattern& pattern, const SearchOptio
     }
     if (options.reverse) std::reverse(results.begin(), results.end());
     size_t found = results.size();
-    if (options.max_count >= 0 && results.size() > size_t(options.max_count)) results.resize(options.max_count);
+    auto keep_first = [&] {
+        if (options.max_count >= 0 && results.size() > size_t(options.max_count)) results.resize(options.max_count);
+    };
 
-    if (with_lines) add_lines(index, matched, hits, results);
+    if (!options.longest) keep_first();
+    if (with_lines) add_lines(index, matched, hits, results, options.longest);
     if (with_lines && options.only == SearchOptions::kRemoved) find_origins(index, matched, results, options.threads);
+    if (options.longest) {
+        longest_first(index, results, prints_lines ? kMaxLinesPerCommit : 0);
+        keep_first();
+        if (!prints_lines)
+            for (Result& result : results) result.more_lines = 0;
+    }
 
     std::string out;
     if (options.format == SearchOptions::kHashes) {
