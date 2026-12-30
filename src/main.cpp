@@ -16,7 +16,7 @@
 
 namespace {
 
-constexpr char kVersion[] = "0.6.0";
+constexpr char kVersion[] = "0.7.0";
 
 // For somebody who types git dig to see what it does, and does not have fzf.
 constexpr char kExamples[] =
