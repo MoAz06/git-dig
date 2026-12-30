@@ -128,11 +128,12 @@ LoggedChange read_change(std::string_view entry, FieldReader& fields, Log& log) 
 
 // `commits` holds one sha per line.
 Log read_log(const std::string& commits, bool partial) {
-    // The -c options switch off settings that would change what git log prints. In a partial clone
-    // git stops at the first file that is not here, and then our message says more than its own.
-    Git git({"-c", "log.diffMerges=off", "-c", "log.showSignature=false", "-c", "log.showRoot=true",
-             "log", "--no-walk=unsorted", "--stdin", "--raw", "-z", "--no-abbrev", "--no-color", "--date=short",
-             "--format=C%H%x00%P%x00%ct%x00%ad%x00%an%x00%s"},
+    // The -c options switch off settings that would change what git log prints. Only the first one is there to save
+    // memory: every process has a cache of 96 MB if we leave it alone, and a small one is not slower. In a partial
+    // clone git stops at the first file that is not here, and then our message says more than its own.
+    Git git({"-c", "core.deltaBaseCacheLimit=16m", "-c", "log.diffMerges=off", "-c", "log.showSignature=false",
+             "-c", "log.showRoot=true", "log", "--no-walk=unsorted", "--stdin", "--raw", "-z", "--no-abbrev", "--no-color",
+             "--date=short", "--format=C%H%x00%P%x00%ct%x00%ad%x00%an%x00%s"},
             commits, Git::kNoFetch | (partial ? Git::kQuiet : 0));
 
     Log log;
@@ -199,6 +200,7 @@ NewHistory read_history(const std::vector<Sha>& commits, int threads, bool parti
             history.versions.push_back(same ? std::pair(kNoFile, kNoFile)
                                             : std::pair(file_number(change.before), file_number(change.after)));
         }
+        log = {};
     }
     if (contents.commits.size() != commits.size()) die("git log did not show every commit");
     return history;
@@ -226,7 +228,9 @@ class FileDiffer {
 public:
     using Ids = std::span<const uint32_t>;
 
-    void diff(Ids before, Ids after, uint32_t change, std::vector<Posting>& out) {
+    // Calls use(line, delta) for every line that occurs more or less often after the change.
+    template <class Use>
+    void diff(Ids before, Ids after, Use use) {
         size_t shortest = std::min(before.size(), after.size());
         size_t head = 0;
         while (head < shortest && before[head] == after[head]) head++;
@@ -244,7 +248,7 @@ public:
             int32_t delta = 0;
             for (; o != old_.end() && *o == id; ++o) delta--;
             for (; n != new_.end() && *n == id; ++n) delta++;
-            if (delta) out.push_back({id, change, delta});
+            if (delta) use(id, delta);
         }
     }
 
@@ -257,8 +261,9 @@ private:
 // are close together, so it never has many at a time. All of them would take gigabytes.
 class ChangeComparer {
 public:
-    ChangeComparer(const NewHistory& history, int threads)
-        : versions_(history.versions), files_(history.files.size()), sides_left_(versions_.size()), threads_(threads) {
+    ChangeComparer(const NewHistory& history, PostingStore& postings, int threads)
+        : versions_(history.versions), postings_(postings), files_(history.files.size()), sides_left_(versions_.size()),
+          differs_(threads) {
         for (uint32_t change = 0; change < versions_.size(); change++) {
             for (uint32_t file : {versions_[change].first, versions_[change].second}) {
                 if (file == kNoFile) continue;
@@ -281,13 +286,7 @@ public:
         std::copy(ids.begin(), ids.end(), files_[file].ids.get());
         // The thread that brings the second version does the work.
         for (uint32_t i = first_change_[file]; i < first_change_[file + 1]; i++)
-            if (sides_left_[changes_[i]].fetch_sub(1, std::memory_order_acq_rel) == 1) compare(changes_[i], threads_[thread]);
-    }
-
-    std::vector<std::vector<Posting>> postings() {
-        std::vector<std::vector<Posting>> all;
-        for (Thread& thread : threads_) all.push_back(std::move(thread.postings));
-        return all;
+            if (sides_left_[changes_[i]].fetch_sub(1, std::memory_order_acq_rel) == 1) compare(changes_[i], thread);
     }
 
 private:
@@ -296,27 +295,26 @@ private:
         uint32_t count = 0;
         std::atomic<uint32_t> changes_left = 0;
     };
-    struct Thread {
-        FileDiffer differ;
-        std::vector<Posting> postings;
-    };
 
     FileDiffer::Ids ids_of(uint32_t file) const {
         return file == kNoFile ? FileDiffer::Ids() : FileDiffer::Ids(files_[file].ids.get(), files_[file].count);
     }
 
-    void compare(uint32_t change, Thread& thread) {
+    void compare(uint32_t change, int thread) {
         auto [before, after] = versions_[change];
-        thread.differ.diff(ids_of(before), ids_of(after), change, thread.postings);
+        differs_[thread].diff(ids_of(before), ids_of(after), [&](uint32_t line, int32_t delta) {
+            postings_.add(thread, {line, change, delta});
+        });
         for (uint32_t file : {before, after})
             if (file != kNoFile && files_[file].changes_left.fetch_sub(1, std::memory_order_acq_rel) == 1) files_[file].ids.reset();
     }
 
     const std::vector<std::pair<uint32_t, uint32_t>>& versions_;
+    PostingStore& postings_;
     std::vector<File> files_;
     std::vector<uint32_t> first_change_, changes_;  // of file i: changes_[first_change_[i] .. first_change_[i + 1]]
     std::vector<std::atomic<uint8_t>> sides_left_;  // per change: how many of its versions are not there yet
-    std::vector<Thread> threads_;
+    std::vector<FileDiffer> differs_;               // one per thread
 };
 
 // Unpacks every file version, splits it in lines and hands those to the comparer.
@@ -364,6 +362,7 @@ private:
         if (wanted.empty()) return;
 
         UnpackPlan plan = pack->plan(wanted);
+        pack->will_jump_around();
         std::atomic<size_t> next{0};
         run_parallel(splitters_.size(), [&](int thread) {
             DeltaWalker walker(*pack, plan);
@@ -411,9 +410,10 @@ private:
     std::vector<uint8_t> done_;  // a byte each, so threads can set them side by side
 };
 
-// glibc keeps memory that was freed. With this it gives larger pieces back to the system at once.
+// glibc keeps memory that was freed. This gives it back, and later larger pieces go back at once.
 void give_memory_back() {
 #ifdef __GLIBC__
+    malloc_trim(0);
     mallopt(M_MMAP_THRESHOLD, 128 * 1024);
 #endif
 }
@@ -426,17 +426,22 @@ void build_segment(const Repository& repo, const std::vector<Sha>& commits, cons
     // For a handful of files, starting threads takes longer than the work itself.
     threads = std::clamp<size_t>(history.files.size() / 32, 1, threads);
 
-    LineStore lines;
-    give_memory_back();
-    ChangeComparer comparer(history, threads);
-    FileReader(history.files, lines, comparer, threads, partial).read(repo);
+    ScratchFile scratch(path + ".scratch");
+    LineStore lines(scratch);
+    PostingStore postings(scratch, threads);
+    {
+        ChangeComparer comparer(history, postings, threads);
+        give_memory_back();
+        FileReader(history.files, lines, comparer, threads, partial).read(repo);
+    }
     lines.finish();
-    write_segment(path, lines, comparer.postings(), history.contents, threads);
+    write_segment(path, lines, postings, history.contents, threads);
 }
 
 void merge_segments(const std::vector<const Segment*>& segments, const std::string& path, int threads) {
-    // First all lines, because a line only gets its final number once they are all in.
-    LineStore lines;
+    // First all lines, so the memory for finding them is free again before the postings come.
+    ScratchFile scratch(path + ".scratch");
+    LineStore lines(scratch);
     std::vector<std::vector<uint32_t>> ids(segments.size());
     for (size_t s = 0; s < segments.size(); s++) {
         const uint8_t* text = segments[s]->text();
@@ -451,7 +456,7 @@ void merge_segments(const std::vector<const Segment*>& segments, const std::stri
     lines.finish();
 
     SegmentContents contents;
-    std::vector<Posting> postings;
+    PostingStore postings(scratch, 1);
     std::unordered_map<std::string, uint32_t> path_numbers;
     auto path_number = [&](std::string_view name) {
         auto [found, is_new] = path_numbers.try_emplace(std::string(name), contents.paths.size());
@@ -469,7 +474,7 @@ void merge_segments(const std::vector<const Segment*>& segments, const std::stri
             for (uint32_t line = 0; line < segment.line_count(); line++) {
                 uint32_t id = ids[s][line];
                 reader.read_line([&](uint32_t change, int32_t delta) {
-                    postings.push_back({id, first_change + change, delta});
+                    postings.add(0, {id, first_change + change, delta});
                 });
             }
         }
@@ -485,7 +490,5 @@ void merge_segments(const std::vector<const Segment*>& segments, const std::stri
         }
     }
 
-    std::vector<std::vector<Posting>> parts;
-    parts.push_back(std::move(postings));
-    write_segment(path, lines, std::move(parts), contents, threads);
+    write_segment(path, lines, postings, contents, threads);
 }

@@ -260,8 +260,9 @@ commit and walks the history the way git does.
 | redis | 13,529 | 223 MB | 0.8 s | 95 MB | 0.009 s |
 | git | 83,404 | 330 MB | 2.8 s | 87 MB | 0.010 s |
 | cpython | 134,984 | 945 MB | 6.5 s | 535 MB | 0.022 s |
+| linux | 1,533,239 | 6.7 GB | 115 s | 2.1 GB | 0.2 s |
 
-`git log -S` itself takes 3.5 s on redis and 30 s on cpython.
+`git log -S` itself takes 3.5 s on redis, 30 s on cpython and 17 minutes on linux.
 
 A search first checks for new commits. This is what that adds:
 
@@ -270,6 +271,8 @@ A search first checks for new commits. This is what that adds:
 | redis | 0.004 s | 0.02 s | 0.09 s (100 commits) |
 | git | 0.005 s | 0.03 s | 0.15 s (306 commits) |
 | cpython | 0.006 s | 0.05 s | 0.14 s (100 commits) |
+
+For linux a pull of 926 commits adds about 2 s.
 
 Measured on a laptop with a Ryzen 9 8940HX (16 cores) under WSL2, with git 2.53. git-dig uses
 up to 16 threads by default. The times are for the whole command, from start to finish, with
@@ -298,11 +301,14 @@ The options cost a little extra. On CPython:
 | `-E '[A-Z][a-z]+_[0-9]{3}'`, without any plain text to look for | 0.3 to 0.4 s |
 | the same with `-i` | 0.7 s |
 
-The first run needs the most memory: 0.6 GB for redis, 0.7 GB for git and 2.3 GB for CPython, or
-2.5 GB with `--all`. That is a bit over twice the size of their packfiles. Before a first run
-git-dig compares three times that size with the memory that is free, and stops if it does not fit.
-The estimate is rough, and too low for packfiles that are packed very tightly. `--force` skips
-the check.
+The first run needs the most memory: 0.25 GB for redis, 0.5 GB for git, 0.6 GB for CPython and
+3.8 GB for Linux. That includes the git processes it starts, but not the file cache. What does not
+have to stay in memory goes to a temporary file in `.git/dig`, which for Linux grows to 3 GB.
+
+Before a first run git-dig estimates from the size of the packfiles how much memory it will take, and
+stops if that is not free. The estimate is rough, and too low for packfiles that are packed very
+tightly. `--force` skips the check. If the packfiles do not fit in memory next to that, the first run
+is slower: with 5 GB in all it took 3 minutes for Linux.
 
 `test/bench.sh` measures the first run and the searches on a repository of your own:
 
@@ -352,7 +358,6 @@ git-dig is new. These things are not there yet:
 - `git dig --help` on Windows, where git looks for a web page. `git dig -h` does work there.
 - A binary for Linux on ARM.
 - SHA-256 repositories.
-- The Linux kernel. It has not been tried, and the first run will need a lot of memory there.
 - Speed for unusual setups: objects borrowed from another repository (alternates) are read
   through git, which is slow.
 - Partial clones as they are. You have to run `git backfill --no-sparse` first.

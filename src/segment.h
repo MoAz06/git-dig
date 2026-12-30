@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "lines.h"
+#include "postings.h"
 #include "util.h"
 
 constexpr char kSegmentMagic[8] = "gitdig2";
@@ -132,12 +133,5 @@ struct SegmentContents {
     std::vector<std::string> paths;
 };
 
-struct Posting {
-    uint32_t line;  // the id that LineStore::add gave
-    uint32_t change;
-    int32_t delta;  // how many more times the line occurs after the change
-};
-
-// The postings may come in parts, for example one per thread that made them.
-void write_segment(const std::string& path, const LineStore& lines, std::vector<std::vector<Posting>> postings,
+void write_segment(const std::string& path, const LineStore& lines, const PostingStore& postings,
                    const SegmentContents& contents, int threads);

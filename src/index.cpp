@@ -16,8 +16,7 @@ constexpr char kStateMagic[8] = "dstate2";
 constexpr size_t kMaxTips = 8;
 constexpr size_t kMaxSegments = 64;
 constexpr size_t kManyCommits = 1000;
-constexpr uint64_t kMemoryPerPackByte = 3;   // for a build
-constexpr uint64_t kMemoryPerIndexByte = 6;  // for merging segments, measured on CPython
+constexpr uint64_t kMemoryPerIndexByte = 1;  // for merging segments, measured on CPython
 
 // The state file starts with this. Then come the tips, the starts of both histories and for every
 // segment its id and its number of commits (u64 each). Last, for each history of which the positions
@@ -60,24 +59,21 @@ uint64_t size_of_packs(const std::string& objects_dir) {
     return bytes;
 }
 
-// The tests pretend that there is less memory than there is.
-uint64_t memory_left() {
-    const char* pretended = getenv("GIT_DIG_TEST_FREE_MEMORY");
-    return pretended ? strtoull(pretended, nullptr, 10) : free_memory();
-}
-
 std::string gigabytes(uint64_t bytes) {
     char text[32];
     snprintf(text, sizeof text, "%.1f GB", bytes / 1e9);
     return text;
 }
 
-// In fresh clones of redis, git and CPython a build took a bit over twice the size of the packfiles, and
-// that includes the packfiles themselves. It takes more if those are packed very tightly. Running out
-// halfway takes minutes and can freeze the machine, so it is better to say no at the start.
+// The memory for a build, with that of the git processes. In fresh clones it was 0.25 GB for redis, 0.5 GB for git,
+// 0.6 GB for CPython and 3.8 GB for Linux, with 0.22, 0.33, 0.95 and 6.7 GB of packfiles. It takes more if those are
+// packed very tightly.
+uint64_t memory_for_build(uint64_t pack_bytes) { return std::min(3 * pack_bytes, 500'000'000 + pack_bytes * 2 / 3); }
+
+// Running out halfway takes minutes and can freeze the machine, so it is better to say no at the start.
 // `part` is the part of all commits that is new.
 void check_memory(const std::string& objects_dir, double part) {
-    uint64_t needed = part * kMemoryPerPackByte * size_of_packs(objects_dir), available = memory_left();
+    uint64_t needed = part * memory_for_build(size_of_packs(objects_dir)), available = memory_left();
     if (available == 0 || needed <= available) return;
     die("this may need " + gigabytes(needed) + " of memory and only " + gigabytes(available) +
         " is free. Add --force to try anyway");

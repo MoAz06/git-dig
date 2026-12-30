@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "scratch.h"
 #include "util.h"
 
 inline uint64_t mix(uint64_t a, uint64_t b) {
@@ -37,72 +38,100 @@ inline uint64_t hash_line(const uint8_t* p, size_t n) {
     return hash ? hash : 1;
 }
 
-// All unique lines, split in shards so threads rarely wait for each other.
+// All unique lines, split in shards so threads rarely wait for each other. Only their hashes have to stay
+// in memory, most of the text is in the scratch file.
 class LineStore {
 public:
     static constexpr int kShardBits = 8;
     static constexpr int kShards = 1 << kShardBits;
 
-    // Returns a temporary id. final_number() turns it into the position in the index.
+    explicit LineStore(ScratchFile& scratch) : scratch_(scratch) {}
+
+    // Returns an id that says in which shard the line is and which number it has there.
     uint32_t add(uint64_t hash, const uint8_t* line, size_t length) {
         uint32_t shard = hash >> (64 - kShardBits);
-        return shards_[shard].add(hash, line, length) << kShardBits | shard;
+        return shards_[shard].add(hash, line, length, scratch_) << kShardBits | shard;
     }
 
-    // Call this when all lines are in.
+    // Call this when all lines are in. After it no line can be added.
     void finish() {
-        for (int i = 0; i < kShards; i++) {
-            if (shards_[i].count > UINT32_MAX >> kShardBits) die("too many unique lines");
-            first_line_[i + 1] = first_line_[i] + shards_[i].count;
+        for (Shard& shard : shards_) {
+            if (shard.count > UINT32_MAX >> kShardBits) die("too many unique lines");
+            std::vector<uint64_t>().swap(shard.hashes);
+            std::vector<uint32_t>().swap(shard.numbers);
         }
     }
 
-    uint32_t final_number(uint32_t id) const { return first_line_[id % kShards] + (id >> kShardBits); }
-    uint64_t line_count() const { return first_line_[kShards]; }
-    const std::string& text(int shard) const { return shards_[shard].text; }
+    static int shard_of(uint32_t id) { return id % kShards; }
+    static uint32_t number_in_shard(uint32_t id) { return id >> kShardBits; }
+
+    uint32_t count(int shard) const { return shards_[shard].count; }
+
+    // Calls use(data, size) for the text of a shard, in pieces that end at the end of a line.
+    template <class Use>
+    void read_text(int shard, Use use) const {
+        std::string text;
+        for (ScratchFile::Piece piece : shards_[shard].pieces) {
+            text.resize(piece.size);
+            scratch_.get(piece, text.data());
+            use(text.data(), text.size());
+        }
+        use(shards_[shard].text.data(), shards_[shard].text.size());
+    }
 
 private:
-    struct Slot {
-        uint64_t hash = 0;
-        uint32_t number = 0;
-    };
+    static constexpr size_t kPieceSize = 1 << 17;
 
     struct Shard {
         std::mutex mutex;
-        std::vector<Slot> slots = std::vector<Slot>(64);
-        std::string text;
+        // A hash table. The number of the line with hashes[i] is numbers[i].
+        std::vector<uint64_t> hashes = std::vector<uint64_t>(64);
+        std::vector<uint32_t> numbers = std::vector<uint32_t>(64);
         uint32_t count = 0;
+        std::vector<ScratchFile::Piece> pieces;
+        std::string text;  // what comes after the pieces
 
-        static Slot& find(std::vector<Slot>& slots, uint64_t hash) {
-            size_t mask = slots.size() - 1;
+        static size_t find(const std::vector<uint64_t>& hashes, uint64_t hash) {
+            size_t mask = hashes.size() - 1;
             size_t i = hash & mask;
-            while (slots[i].hash && slots[i].hash != hash) i = (i + 1) & mask;
-            return slots[i];
+            while (hashes[i] && hashes[i] != hash) i = (i + 1) & mask;
+            return i;
         }
 
-        uint32_t add(uint64_t hash, const uint8_t* line, size_t length) {
+        uint32_t add(uint64_t hash, const uint8_t* line, size_t length, ScratchFile& scratch) {
             std::lock_guard lock(mutex);
-            Slot& slot = find(slots, hash);
-            if (slot.hash) return slot.number;
+            size_t slot = find(hashes, hash);
+            if (hashes[slot]) return numbers[slot];
 
             uint32_t number = count++;
-            slot = {hash, number};
+            hashes[slot] = hash;
+            numbers[slot] = number;
             text.append(reinterpret_cast<const char*>(line), length);
             text.push_back('\n');
-            if (2 * count > slots.size()) grow();
+            if (text.size() >= kPieceSize) {
+                pieces.push_back(scratch.put(text.data(), text.size()));
+                text.clear();
+            }
+            if (count > hashes.size() / 4 * 3) grow();
             return number;
         }
 
         void grow() {
-            std::vector<Slot> bigger(slots.size() * 2);
-            for (auto& slot : slots)
-                if (slot.hash) find(bigger, slot.hash) = slot;
-            slots.swap(bigger);
+            std::vector<uint64_t> more_hashes(hashes.size() * 2);
+            std::vector<uint32_t> more_numbers(hashes.size() * 2);
+            for (size_t i = 0; i < hashes.size(); i++) {
+                if (!hashes[i]) continue;
+                size_t slot = find(more_hashes, hashes[i]);
+                more_hashes[slot] = hashes[i];
+                more_numbers[slot] = numbers[i];
+            }
+            hashes.swap(more_hashes);
+            numbers.swap(more_numbers);
         }
     };
 
+    ScratchFile& scratch_;
     std::vector<Shard> shards_ = std::vector<Shard>(kShards);
-    std::vector<uint64_t> first_line_ = std::vector<uint64_t>(kShards + 1, 0);
 };
 
 // Splits files into line ids. One per thread.

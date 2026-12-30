@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <unordered_map>
 
+#include "system.h"
+
 namespace {
 
 // Object types as git stores them in the pack.
@@ -121,14 +123,26 @@ UnpackPlan::Node Pack::read_header(uint64_t offset, uint64_t& base_offset) const
     return {offset, uint32_t(in.position() - start), uint32_t(size), UnpackPlan::kNone, UnpackPlan::kNone};
 }
 
+void Pack::will_jump_around() const {
+    // A build needs memory of its own too. If the pack does not fit next to that, most of what the system
+    // reads ahead is thrown away before it is used.
+    uint64_t available = memory_left();
+    if (available > 0 && pack_.size > available / 2) do_not_read_ahead(pack_.data, pack_.size);
+}
+
 UnpackPlan Pack::plan(const std::vector<WantedObject>& wanted) const {
     UnpackPlan plan;
     auto& nodes = plan.nodes;
     std::unordered_map<uint64_t, uint32_t> node_at;  // by offset in the pack
 
-    for (const WantedObject& object : wanted) {
+    // In the order of the pack, because that is the fastest way to read a large file.
+    std::vector<std::pair<uint64_t, uint32_t>> places;  // offset and tag
+    places.reserve(wanted.size());
+    for (const WantedObject& object : wanted) places.emplace_back(offset_of(object.position), object.tag);
+    std::sort(places.begin(), places.end());
+
+    for (auto [offset, tag] : places) {
         // Follow the deltas down to an object that is stored whole, or to one that is in the plan already.
-        uint64_t offset = offset_of(object.position);
         uint32_t child = kNone;
         while (offset) {
             auto [found, is_new] = node_at.try_emplace(offset, nodes.size());
@@ -136,7 +150,7 @@ UnpackPlan Pack::plan(const std::vector<WantedObject>& wanted) const {
             offset = 0;
             if (is_new) nodes.push_back(read_header(found->first, offset));
             if (child == kNone) {
-                nodes[node].tag = object.tag;
+                nodes[node].tag = tag;
             } else {
                 nodes[child].base = node;
             }

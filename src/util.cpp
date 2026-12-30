@@ -22,6 +22,11 @@ void note(const std::string& message) {
     if (!quiet) fprintf(stderr, "git-dig: %s\n", message.c_str());
 }
 
+uint64_t memory_left() {
+    const char* pretended = getenv("GIT_DIG_TEST_FREE_MEMORY");
+    return pretended ? strtoull(pretended, nullptr, 10) : free_memory();
+}
+
 bool parse_sha(std::string_view hex, Sha& sha) {
     if (hex.size() != 40) return false;
     for (int i = 0; i < 40; i++) {
@@ -79,6 +84,10 @@ void FileWriter::write(const void* data, size_t size) {
 void FileWriter::pad_to(uint64_t position) {
     static const char zeros[64] = {};
     while (position_ < position) write(zeros, std::min<uint64_t>(position - position_, sizeof zeros));
+}
+
+void FileWriter::write_at_start(const void* data, size_t size) {
+    if (fseek(file_, 0, SEEK_SET) != 0 || fwrite(data, 1, size, file_) != size) fail();
 }
 
 void FileWriter::finish() {

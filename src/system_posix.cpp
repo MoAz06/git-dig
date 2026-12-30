@@ -106,6 +106,38 @@ bool map_file(const std::string& path, const uint8_t*& data, size_t& size) {
 
 void unmap_file(const uint8_t* data, size_t size) { munmap(const_cast<uint8_t*>(data), size); }
 
+void do_not_read_ahead(const uint8_t* data, size_t size) { madvise(const_cast<uint8_t*>(data), size, MADV_RANDOM); }
+
+int open_scratch_file(const std::string& path) {
+    int fd = open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
+    if (fd >= 0) unlink(path.c_str());  // it stays until it is closed
+    return fd;
+}
+
+bool write_at(int fd, const void* data, size_t size, uint64_t offset) {
+    auto bytes = static_cast<const char*>(data);
+    for (size_t done = 0; done < size;) {
+        ssize_t n = pwrite(fd, bytes + done, size - done, offset + done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += n;
+    }
+    return true;
+}
+
+bool read_at(int fd, void* data, size_t size, uint64_t offset) {
+    auto bytes = static_cast<char*>(data);
+    for (size_t done = 0; done < size;) {
+        ssize_t n = pread(fd, bytes + done, size - done, offset + done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += n;
+    }
+    return true;
+}
+
+void close_scratch_file(int fd) { close(fd); }
+
 bool flush_to_disk(FILE* file) { return fflush(file) == 0 && fsync(fileno(file)) == 0; }
 
 bool replace_file(const std::string& from, const std::string& to) { return rename(from.c_str(), to.c_str()) == 0; }

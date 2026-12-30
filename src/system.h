@@ -29,6 +29,17 @@ void leave_signals_to_program();
 bool map_file(const std::string& path, const uint8_t*& data, size_t& size);
 void unmap_file(const uint8_t* data, size_t size);
 
+// Says that we jump around in this file. Otherwise the system also reads what comes after every jump, up to
+// 8 MB on WSL.
+void do_not_read_ahead(const uint8_t* data, size_t size);
+
+// A file that is gone as soon as it is closed or the program stops. -1 if it cannot be made. Several threads
+// can use it at the same time, each at an offset of its own.
+int open_scratch_file(const std::string& path);
+bool write_at(int fd, const void* data, size_t size, uint64_t offset);
+bool read_at(int fd, void* data, size_t size, uint64_t offset);
+void close_scratch_file(int fd);
+
 bool flush_to_disk(FILE* file);
 bool replace_file(const std::string& from, const std::string& to);
 

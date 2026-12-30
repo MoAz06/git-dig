@@ -30,7 +30,17 @@ namespace {
 constexpr int kTries = 200;
 constexpr int kMillisecondsBetweenTries = 10;
 
+// Windows reads and writes less than 4 GB in one call.
+constexpr size_t kMostAtOnce = 1 << 30;
+
 HANDLE handle_of(int fd) { return reinterpret_cast<HANDLE>(_get_osfhandle(fd)); }
+
+OVERLAPPED place_in_file(uint64_t offset) {
+    OVERLAPPED place{};
+    place.Offset = DWORD(offset);
+    place.OffsetHigh = DWORD(offset >> 32);
+    return place;
+}
 
 // Finds a program on the PATH. CreateProcess would try the current folder first, and
 // that may be a repository with a git.exe of somebody else in it.
@@ -165,6 +175,38 @@ bool map_file(const std::string& path, const uint8_t*& data, size_t& size) {
 }
 
 void unmap_file(const uint8_t* data, size_t) { UnmapViewOfFile(data); }
+
+void do_not_read_ahead(const uint8_t*, size_t) {}  // Windows reads little ahead in a mapped file
+
+int open_scratch_file(const std::string& path) {
+    HANDLE file = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    return file == INVALID_HANDLE_VALUE ? -1 : _open_osfhandle(reinterpret_cast<intptr_t>(file), _O_RDWR | _O_BINARY);
+}
+
+bool write_at(int fd, const void* data, size_t size, uint64_t offset) {
+    auto bytes = static_cast<const char*>(data);
+    for (size_t done = 0; done < size;) {
+        OVERLAPPED place = place_in_file(offset + done);
+        DWORD n = 0;
+        if (!WriteFile(handle_of(fd), bytes + done, DWORD(std::min(size - done, kMostAtOnce)), &n, &place) || n == 0) return false;
+        done += n;
+    }
+    return true;
+}
+
+bool read_at(int fd, void* data, size_t size, uint64_t offset) {
+    auto bytes = static_cast<char*>(data);
+    for (size_t done = 0; done < size;) {
+        OVERLAPPED place = place_in_file(offset + done);
+        DWORD n = 0;
+        if (!ReadFile(handle_of(fd), bytes + done, DWORD(std::min(size - done, kMostAtOnce)), &n, &place) || n == 0) return false;
+        done += n;
+    }
+    return true;
+}
+
+void close_scratch_file(int fd) { _close(fd); }
 
 bool flush_to_disk(FILE* file) { return fflush(file) == 0 && _commit(_fileno(file)) == 0; }
 

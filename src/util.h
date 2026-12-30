@@ -20,6 +20,9 @@
 extern bool quiet;
 void note(const std::string& message);
 
+// The free memory in bytes, 0 if unknown. The tests pretend that there is less than there is.
+uint64_t memory_left();
+
 using Sha = std::array<uint8_t, 20>;
 
 bool parse_sha(std::string_view hex, Sha& sha);  // false unless it is 40 hex digits
@@ -61,6 +64,7 @@ public:
 
     void write(const void* data, size_t size);
     void pad_to(uint64_t position);  // with zero bytes
+    void write_at_start(const void* data, size_t size);  // over what is there, only as the last write
     void finish();
 
 private:

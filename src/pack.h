@@ -47,6 +47,7 @@ public:
 
     uint32_t find(const Sha& sha) const;  // kNone if it is not in this pack
     UnpackPlan plan(const std::vector<WantedObject>& wanted) const;
+    void will_jump_around() const;  // call this before the objects of a plan are unpacked
 
 private:
     friend class DeltaWalker;

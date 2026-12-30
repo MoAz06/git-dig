@@ -978,6 +978,26 @@ def live_search(repo, full):
     expect("live search with a path outside", live("hello", "--", "../x"), 2, b"outside the repository")
 
 
+def many_lines(repo):
+    """So many lines that they do not stay in memory while the index is built."""
+    git(work, "init", "-q", "-b", "main", "many-lines")
+    lines = [b"line %d of a file with %d of them, %s\n" % (i, i * 7, b"abcdefgh" * (i % 20)) for i in range(400000)]
+    commit(repo, {"a.txt": b"".join(lines)})
+    commit(repo, {"a.txt": b"".join(lines[1000:]), "b.txt": b"".join(lines[:200000])})
+    commit(repo, {"a.txt": b"".join(line.replace(b"9 of", b"nine of") for line in lines)})
+    strings = "line 399999 of", "line 500 of", "nine of a file", "abcdefgh", "with 7000 of", "not there"
+    same_as_git(repo, strings, "a repository with many lines")
+
+    # And the same when a second build has to be merged with the first one.
+    git(repo, "checkout", "-q", "HEAD~2")
+    expect("a build of the first commit", dig(repo, "--rebuild", "-j", "2"), 0)
+    git(repo, "checkout", "-q", "main")
+    same_as_git(repo, strings, "a repository with many lines, after an update")
+    left = [name for name in os.listdir(repo + "/.git/dig") if "." in name]
+    if left:
+        fail(f"these files are still there after a build: {left}")
+
+
 def at_the_same_time(repo):
     """Searches that start together right after a commit all have to see it."""
     for i in range(5):
@@ -1163,6 +1183,27 @@ def readable_repository():
     ok("--show prints the lines around the string, and the live search gives fzf commands that work")
 
 
+def small_update(repo):
+    """After a change of one line, the index only grows by that line and not by the whole file."""
+    git(work, "init", "-q", "-b", "main", "small-update")
+    lines = [b"line %d\n" % i for i in range(20000)]
+    commit(repo, {"a.txt": b"".join(lines)})
+    same_as_git(repo, ["line 700"], "before a small update")
+    lines[700] = b"another line\n"
+    commit(repo, {"a.txt": b"".join(lines)})
+    same_as_git(repo, ["line 700", "another line", "line 19999"], "after a small update")
+    sizes = sorted(os.path.getsize(f"{repo}/.git/dig/{name}") for name in os.listdir(repo + "/.git/dig") if "segment" in name)
+    if len(sizes) != 2 or sizes[0] > 2000:
+        fail(f"a change of one line gives an index of {sizes} bytes")
+
+
+def large_repository():
+    many_lines(work + "/many-lines")
+    ok("a repository with 400,000 different lines gives the same commits as git")
+    small_update(work + "/small-update")
+    ok("a change of one line does not put the rest of the file in the index again")
+
+
 def letters_repository():
     letters(work + "/letters")
     ok("letters with and without accents match the way they do in git")
@@ -1174,7 +1215,7 @@ tools = make_tool_box()
 
 # These do not need each other, so they run side by side.
 with ThreadPoolExecutor() as pool:
-    parts = odd_repository, random_repository, linear_repository, readable_repository, letters_repository
+    parts = odd_repository, random_repository, linear_repository, readable_repository, letters_repository, large_repository
     for part in [pool.submit(part) for part in parts]:
         part.result()
 remove_folder(work)

@@ -320,6 +320,7 @@ int run(int argc, char** argv) {
 
 int main(int argc, char** argv) try {
     set_up_terminal();
+    set_variable("GIT_FLUSH", "0");  // or git writes every commit to the pipe on its own, which takes a third of a build
     if (argc == 3 && std::string(argv[1]) == "-c" && is_shell_of_fzf()) return run_for_fzf(argv[2], run);
     return run(argc, argv);
 } catch (const std::bad_alloc&) {
