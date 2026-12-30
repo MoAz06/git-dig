@@ -345,8 +345,8 @@ printf 'dictFind(\nTODO\n' | test/compare.sh path/to/redis
 printf 'todo|fixme\n' | test/compare.sh path/to/redis -i -E --all
 ```
 
-So far 41 strings on the three repositories above all match, including `é`, `====` and strings
-that do not occur at all, and so do 35 searches with `-i`, `-E` or `--all`.
+So far 41 strings on redis, git and cpython and 8 on linux all match, including `é`, `====` and
+strings that do not occur at all, and so do 35 searches with `-i`, `-E` or `--all`.
 
 ## What is missing
 
@@ -366,10 +366,10 @@ git-dig is new. These things are not there yet:
   until you run `git dig --rebuild`.
 
 The tests pass with git 2.34, 2.43, 2.53 and 2.98, on a Mac with 2.56 and with the 2.39 that
-comes from Apple, and on Windows with 2.55 and 2.56. The three repositories above were compared
-with git 2.53 and 2.98, the searches with `-i`, `-E` and `--all` only with 2.53. If another git
-prints its log differently, git-dig stops with an error and does not guess. Of the partial clones
-only one without file contents (`--filter=blob:none`) was tried on a real repository, redis.
+comes from Apple, and on Windows with 2.55 and 2.56. Redis, git and cpython were compared with
+git 2.53 and 2.98, linux and the searches with `-i`, `-E` and `--all` only with 2.53. If another
+git prints its log differently, git-dig stops with an error and does not guess. Of the partial
+clones only one without file contents (`--filter=blob:none`) was tried on a real repository, redis.
 
 The live search has only been run with fzf 0.67 and 0.76, and with 0.77 on Windows. It asks for 0.25
 because, going by fzf's changelog, that is the version that brought the `--disabled` option it uses.
