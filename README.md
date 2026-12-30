@@ -52,8 +52,8 @@ curl -fsSL https://raw.githubusercontent.com/MoAz06/git-dig/main/install.sh | sh
 ```
 
 This puts the program, `git-dig`, in `~/.local/bin` and its manual page in
-`~/.local/share/man`. Either way it runs on Linux with an x86-64 CPU and on macOS 15 or newer, and it
-needs git.
+`~/.local/share/man`. Either way it runs on Linux with an x86-64 or ARM64 CPU and on macOS 15 or newer,
+and it needs git.
 
 On Windows, in PowerShell:
 
@@ -356,7 +356,6 @@ git-dig is new. These things are not there yet:
 - Speed for a regular expression without plain text in it. Alternatives such as `foo|bar` are
   also tried on every line.
 - `git dig --help` on Windows, where git looks for a web page. `git dig -h` does work there.
-- A binary for Linux on ARM.
 - SHA-256 repositories.
 - Speed for unusual setups: objects borrowed from another repository (alternates) are read
   through git, which is slow.

@@ -11,6 +11,7 @@ repo=MoAz06/git-dig
 system=$(uname -s)-$(uname -m)
 case $system in
     Linux-x86_64) release=git-dig-linux-x86_64 ;;
+    Linux-aarch64) release=git-dig-linux-aarch64 ;;
     Darwin-arm64) release=git-dig-macos-arm64 ;;
     Darwin-x86_64) release=git-dig-macos-x86_64 ;;
     MINGW* | MSYS* | CYGWIN*)

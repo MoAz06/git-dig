@@ -18,6 +18,10 @@ jobs:
             system: ubuntu-24.04
             flags: -O3
             release: linux-x86_64
+          - name: Linux on ARM
+            system: ubuntu-24.04-arm
+            flags: -O3
+            release: linux-aarch64
           - name: sanitizers
             system: ubuntu-24.04
             flags: -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
